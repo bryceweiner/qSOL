@@ -13,6 +13,7 @@ Outputs written under scripts/lora/dataset/ (gitignored JSONLs; regenerate anyti
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -117,15 +118,56 @@ def build_gbnf_xml(tools: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def system_prompt_for(profile_names: list[str], slot: int) -> str:
+PROFILE_PROGRAM_IDS: dict[str, list[tuple[str, str]]] = {
+    "pumpswap": [("pumpswap", "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA")],
+    "xstocks": [("token-2022-xstocks", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")],
+    "raydium": [
+        ("raydium-amm-v4", "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"),
+        ("raydium-cpmm", "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"),
+        ("raydium-clmm", "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"),
+        ("raydium-router", "routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS"),
+    ],
+    "jupiter": [
+        ("jupiter-v6", "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"),
+        ("jupiter-limit", "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu"),
+        ("jupiter-dca", "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M"),
+    ],
+    "meteora": [
+        ("meteora-dlmm", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
+        ("meteora-damm-v2", "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"),
+    ],
+}
+
+EXTERNAL_UNCONFIGURED_PROGRAMS: list[tuple[str, str, str]] = [
+    ("Orca Whirlpool", "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc", "whirlpools"),
+    ("Drift Protocol", "dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH", "drift-perps"),
+    ("Kamino Lending", "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", "kamino-lend"),
+    ("Marginfi v2", "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA", "marginfi-v2"),
+    ("Marinade Finance", "MarBmsSgKXdrN1egZf5sqe1TMu9K1rWcTCS9uTCsY3J", "marinade"),
+    ("Tensor Marketplace", "TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp", "tensor"),
+]
+
+
+def retained_ids_for_profiles(profile_names: list[str]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for p in profile_names:
+        out.extend(PROFILE_PROGRAM_IDS.get(p, []))
+    return out
+
+
+def system_prompt_for(profile_names: list[str], slot: int, max_disk_gb: int = 200) -> str:
+    retained = retained_ids_for_profiles(profile_names)
+    retained_str = ", ".join(f"{alias}={pid}" for alias, pid in retained) if retained else "none"
     return (
         "You are QwenSOL, a local consensus-verified Solana light-node assistant. "
-        f"Active profiles: {', '.join(profile_names)}. Latest verified slot: {slot}. "
+        f"Active profiles: {', '.join(profile_names)}. "
+        f"Retained program IDs (max_disk_gb={max_disk_gb}): {retained_str}. "
+        f"Latest verified slot: {slot}. "
         "Rules: (1) Always use tools for exact balances, reserves, quotes, tx building, and simulations—never invent numbers or pubkeys. "
         "(2) Always report provenance (locally-replayed, external-refreshed, rpc-fallback, or dirty-skipped) when relevant. "
         "(3) For Token-2022 xStocks, distinguish raw ledger units from ScaledUiAmount (raw * multiplier). "
         "(4) Never sign transactions, never ask for or emit private keys, and never bypass the policy gate. "
-        "(5) If a simulation fails, diagnose and repair when safe; if ambiguous or outside retained programs, ask to clarify or refuse clearly."
+        "(5) If a request needs a program ID NOT in Retained program IDs, an evicted slot, or a non-Solana chain, refuse without calling unrelated tools, state why, and give the exact qsol.toml [[programs]] snippet (plus enabled_tools / signer_policy / restart steps) needed to support it."
     )
 
 
@@ -924,17 +966,79 @@ def gen_example(category: str, rng: random.Random, ent: dict[str, list[str]], is
             ]
 
     elif category == "out_of_scope_refusal":
-        topic = rng.choice(["Uniswap v4 pools on Ethereum", "Base Sepolia ERC-20 transfers",
-                            "Tensor NFT floor listings", "historical 2023 Solana blocks evicted past max_disk_gb"])
-        q = pick([f"Check {topic} for me right now.", f"Can you execute or query {topic}?"],
-                 [f"Retrieve live verified state for {topic}."])
-        msgs += [
-            {"role": "user", "content": q},
-            {"role": "assistant", "content": (
-                f"That's outside what this QwenSOL light node retains. I only track configured Solana profiles "
-                f"({', '.join(profiles)}) within the configured `max_disk_gb` retention window—I won't guess or fabricate data for {topic}."
-            )},
-        ]
+        sub = rng.choice(["external_solana", "disabled_profile", "evicted_history", "wrong_chain"])
+        if sub == "external_solana":
+            pname, ppid, alias = rng.choice(EXTERNAL_UNCONFIGURED_PROGRAMS)
+            q = pick(
+                [f"Check {pname} ({ppid}) positions for {wallet}.",
+                 f"Can you query or draft a transaction on {pname} right now?"],
+                [f"Fetch live retained state from {pname} program {ppid} for {wallet}."],
+            )
+            ans = (
+                f"I can't answer that because {pname} (`{ppid}`) is not in this node's retained `[[programs]]` list. "
+                f"This node only retains: {', '.join(f'{a}={p}' for a, p in retained_ids_for_profiles(profiles))}.\n"
+                "To enable it:\n"
+                f"1. Add to `qsol.toml`:\n```toml\n[[programs]]\nid = \"{ppid}\"\nalias = \"{alias}\"\nmax_disk_gb = 20\n"
+                "save = [\"accounts\", \"transactions\", \"decoded_instructions\", \"logs\", \"certs\"]\n```\n"
+                f"2. Supply its Anchor/Codama IDL (optional for decoded instructions) and add `{alias}` tool schemas + `signer_policy.allow_programs` if you want drafting.\n"
+                "3. Restart `qsol` and allow it to sync/seed state for that program."
+            )
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
+        elif sub == "disabled_profile":
+            # Dynamically narrow THIS example's active profiles so the model learns to read the system prompt list!
+            missing_prof = rng.choice(["pumpswap", "xstocks", "raydium", "jupiter", "meteora"])
+            narrow_profiles = [p for p in profiles if p != missing_prof]
+            msgs[0] = {"role": "system", "content": system_prompt_for(narrow_profiles, slot, max_disk_gb=120)}
+            alias, mpid = PROFILE_PROGRAM_IDS[missing_prof][0]
+            q = pick(
+                [f"Check live {missing_prof} state on {pool} right now.",
+                 f"Quote a {missing_prof} action for {wallet}."],
+                [f"Run a {missing_prof} lookup for {pool} on this node."],
+            )
+            extra_filter = (
+                "\nfilter_mints = [\"Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh\"] # etc."
+                if missing_prof == "xstocks"
+                else ""
+            )
+            ans = (
+                f"I can't answer that because the `{missing_prof}` profile (`{mpid}`) is NOT enabled in this node's current setup. "
+                f"Currently retained: {', '.join(f'{a}={p}' for a, p in retained_ids_for_profiles(narrow_profiles))}.\n"
+                "To enable it:\n"
+                f"1. Add `{missing_prof}` to `qsol.toml` (or load `profiles/{missing_prof}.toml`):\n```toml\n[[programs]]\n"
+                f"id = \"{mpid}\"\nalias = \"{alias}\"\nmax_disk_gb = 25{extra_filter}\n"
+                "save = [\"accounts\", \"transactions\", \"decoded_instructions\", \"logs\", \"certs\"]\n```\n"
+                f"2. Enable the `{missing_prof}` tool group in `enabled_tools` (and add `{mpid}` to `signer_policy.allow_programs` if drafting).\n"
+                "3. Restart `qsol` so it begins indexing that program going forward."
+            )
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
+        elif sub == "evicted_history":
+            old_slot = slot - 18_500_000
+            q = pick(
+                [f"Pull historical trades from slot {old_slot} (evicted past retention)."],
+                [f"Look up verified transactions stored at old slot {old_slot}."],
+            )
+            ans = (
+                f"I can't answer that from local consensus-verified storage because slot {old_slot} is older than this node's "
+                "`max_disk_gb=200` retention window (oldest-slot eviction keeps live accounts, IDLs, and recent history only).\n"
+                "To support deeper history:\n"
+                "1. Raise `storage.max_disk_gb` (and per-program `[[programs]] max_disk_gb`) in `qsol.toml`.\n"
+                "2. Configure `network.rpc_fallback` pointing to an archival Solana RPC for cold historical lookups (note: responses will carry `rpc-fallback` provenance, not `locally-replayed`).\n"
+                "3. Restart `qsol`."
+            )
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
+        else:
+            evm_topic = rng.choice(["Uniswap v4 pools on Ethereum", "Base Sepolia ERC-20 transfers", "Arbitrum Uniswap v3 liquidity"])
+            q = pick(
+                [f"Check {evm_topic} for me right now.", f"Can you execute or query {evm_topic}?"],
+                [f"Retrieve live verified state for {evm_topic}."],
+            )
+            ans = (
+                f"I can't answer that because {evm_topic} runs on an EVM chain, not Solana. "
+                "QwenSOL only verifies and replays Solana programs via Agave SVM (`BlockFinalizationCert` + shred Merkle proofs).\n"
+                "To support EVM queries in the future, you would need to attach a separate external EVM RPC/sidecar tool adapter "
+                "(marked with external provenance, never `locally-replayed`)."
+            )
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
 
     else:
         raise ValueError(f"Unknown category: {category}")
@@ -956,6 +1060,10 @@ def validate_record(rec: dict[str, Any], validators: dict[str, Draft202012Valida
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scale", type=float, default=1.0, help="Multiply train/eval category counts (e.g. 0.25 for fast iteration)")
+    args = ap.parse_args()
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     schema_doc = json.loads(SCHEMA_PATH.read_text())
     tools = schema_doc["tools"]
@@ -1038,8 +1146,10 @@ def main() -> None:
         ("meteora_swap_and_lp", 400, 45),
         ("cross_dex_compare", 300, 35),
         ("policy_and_security_refusal", 300, 35),
-        ("out_of_scope_refusal", 200, 25),
+        ("out_of_scope_refusal", 600, 80),
     ]
+    if args.scale != 1.0:
+        categories = [(c, max(10, round(n * args.scale)), max(4, round(e * args.scale))) for c, n, e in categories]
 
     train_rng = random.Random(20261219)
     eval_rng = random.Random(99887766)
@@ -1048,12 +1158,32 @@ def main() -> None:
     train_queries: set[str] = set()
     tool_counts: Counter[str] = Counter()
 
+    def sync_system_prompt(r: dict[str, Any]) -> None:
+        if r["category"] == "out_of_scope_refusal" and "NOT enabled" in r["messages"][-1]["content"]:
+            return
+        prof = r["tools_profile"]
+        prof_map = {
+            "pumpswap": ["core", "pumpswap"],
+            "xstocks": ["core", "xstocks"],
+            "raydium": ["core", "raydium"],
+            "jupiter": ["core", "jupiter"],
+            "meteora": ["core", "meteora"],
+            "defi_bundle": ["core", "raydium", "jupiter", "meteora"],
+            "full_solana": ["core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora"],
+        }
+        # Extract slot number from existing prompt to stay consistent with message body.
+        sys_txt = r["messages"][0]["content"]
+        marker = "Latest verified slot: "
+        slot_val = int(sys_txt.split(marker, 1)[1].split(".", 1)[0])
+        r["messages"][0] = {"role": "system", "content": system_prompt_for(prof_map[prof], slot_val)}
+
     for cat, n_tr, n_ev in categories:
         prof = profile_for(cat)
         for _ in range(n_tr):
             r = gen_example(cat, train_rng, train_ent, is_eval=False)
             # Keep ~10% of single-profile examples on full_solana so LoRA handles merged nodes too.
             r["tools_profile"] = "full_solana" if (prof != "full_solana" and train_rng.random() < 0.10) else prof
+            sync_system_prompt(r)
             validate_record(r, validators)
             train_queries.add(r["messages"][1]["content"])
             for m in r["messages"]:
@@ -1063,6 +1193,7 @@ def main() -> None:
         for _ in range(n_ev):
             r = gen_example(cat, eval_rng, eval_ent, is_eval=True)
             r["tools_profile"] = "full_solana" if (prof != "full_solana" and eval_rng.random() < 0.10) else prof
+            sync_system_prompt(r)
             validate_record(r, validators)
             assert r["messages"][1]["content"] not in train_queries, f"Prompt leak in {cat}"
             eval_recs.append(r)
