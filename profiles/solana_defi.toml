@@ -1,0 +1,93 @@
+# Draft QwenSOL Program Profile: Raydium + Jupiter + Meteora (Native Solana DeFi)
+# Copy into QwenSOL repo profiles/solana_defi.toml after EVO-X3 shadow deployment.
+# NOTE: Verify current mainnet IDLs / Jupiter API versions before compiling Rust builders.
+
+[profile]
+name = "solana_defi"
+description = "Purpose-scoped Solana DeFi node retaining Raydium (AMM v4/CPMM/CLMM), Jupiter (V6/Limit/DCA), and Meteora (DLMM/DAMM v2) state with policy-gated tx drafting."
+enabled_tools = [
+  "get_slot_status", "get_account_info", "get_token_balances",
+  "get_tx_summary", "get_recent_events", "decode_instruction",
+  "list_raydium_pools", "get_raydium_pool", "quote_raydium_swap",
+  "draft_raydium_swap", "draft_raydium_clmm_lp",
+  "quote_jupiter_route", "draft_jupiter_swap", "get_jupiter_open_orders",
+  "draft_jupiter_limit_order", "draft_jupiter_dca",
+  "list_meteora_pools", "get_meteora_pool", "quote_meteora_swap",
+  "draft_meteora_swap", "draft_meteora_add_liquidity",
+  "simulate_tx_plan", "request_sign_and_send",
+]
+
+[[programs]]
+id = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8"
+alias = "raydium-amm-v4"
+max_disk_gb = 30
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+alias = "raydium-cpmm"
+max_disk_gb = 25
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"
+alias = "raydium-clmm"
+max_disk_gb = 30
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS"
+alias = "raydium-router"
+max_disk_gb = 10
+save = ["transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+alias = "jupiter-v6"
+max_disk_gb = 20
+save = ["transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu"
+alias = "jupiter-limit"
+max_disk_gb = 10
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M"
+alias = "jupiter-dca"
+max_disk_gb = 10
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"
+alias = "meteora-dlmm"
+max_disk_gb = 35
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+alias = "meteora-damm-v2"
+max_disk_gb = 20
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[signer_policy]
+mode = "confirm-always"
+allow_programs = [
+  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+  "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+  "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+  "routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS",
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+  "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu",
+  "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M",
+  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+]
+max_sol_per_tx = 5.0
+max_slippage_bps = 300
+require_passing_simulation = true
+
+[llm]
+lora_adapter = "/mnt/qsol-nvme/models/qsol-solana-defi-lora.gguf"
+enable_thinking = false

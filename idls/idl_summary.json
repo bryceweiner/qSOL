@@ -1,0 +1,157 @@
+{
+  "pumpswap": {
+    "idl_account": "5fLnXNNoZcZt9Qku6HARM3un3Ttm2cGsR7gN9Zp1R7h3",
+    "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    "status": "fetched",
+    "version": "0.1.0",
+    "instructions_count": 27,
+    "sample_instructions": [
+      "admin_set_coin_creator",
+      "admin_update_token_incentives",
+      "buy",
+      "buy_exact_quote_in",
+      "claim_cashback",
+      "claim_token_incentives",
+      "close_user_volume_accumulator",
+      "collect_coin_creator_fee",
+      "create_config",
+      "create_pool",
+      "deposit",
+      "disable",
+      "extend_account",
+      "init_user_volume_accumulator",
+      "migrate_pool_coin_creator"
+    ],
+    "accounts_count": 7,
+    "file": "idls/pumpswap.json"
+  },
+  "raydium_cpmm": {
+    "idl_account": "3HD1FNEKoNh5aYfvw3VrNWy6WwrEtS6JYx1RmFTE7DMC",
+    "status": "not_published_on_chain"
+  },
+  "raydium_clmm": {
+    "idl_account": "FbDNAPsgm8Y5jWXQkXjpfN6Bp8xHeRkhMmsstAooPyY9",
+    "status": "not_published_on_chain"
+  },
+  "jupiter_v6": {
+    "idl_account": "C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa",
+    "program_id": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "status": "fetched",
+    "version": "0.1.0",
+    "instructions_count": 21,
+    "sample_instructions": [
+      "claim",
+      "claim_token",
+      "close_token",
+      "withdraw_token_account_excess_lamports",
+      "create_idempotent_associated_token_account",
+      "create_token_ledger",
+      "create_token_account",
+      "close_wsol_token_account",
+      "exact_out_route",
+      "route",
+      "route_with_token_ledger",
+      "set_token_ledger",
+      "shared_accounts_exact_out_route",
+      "shared_accounts_route",
+      "shared_accounts_route_with_token_ledger"
+    ],
+    "accounts_count": 1,
+    "file": "idls/jupiter_v6.json"
+  },
+  "jupiter_limit": {
+    "idl_account": "BPnbEjqAYrswfk6pUCLUD8SpwvStyJFd68fBNzNxLJe8",
+    "program_id": "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu",
+    "status": "fetched",
+    "version": "0.1.0",
+    "instructions_count": 9,
+    "sample_instructions": [
+      "initializeOrder",
+      "fillOrder",
+      "preFlashFillOrder",
+      "flashFillOrder",
+      "cancelOrder",
+      "cancelExpiredOrder",
+      "withdrawFee",
+      "initFee",
+      "updateFee"
+    ],
+    "accounts_count": 2,
+    "file": "idls/jupiter_limit.json"
+  },
+  "jupiter_dca": {
+    "idl_account": "DxEPUzEaJVCjQDZRbqVcBXb5ZpB8bJr3S1G6HBtRMGxF",
+    "program_id": "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M",
+    "status": "fetched",
+    "version": "0.1.0",
+    "instructions_count": 12,
+    "sample_instructions": [
+      "openDca",
+      "openDcaV2",
+      "closeDca",
+      "withdraw",
+      "deposit",
+      "withdrawFees",
+      "initiateFlashFill",
+      "fulfillFlashFill",
+      "initiateDlmmFill",
+      "fulfillDlmmFill",
+      "transfer",
+      "endAndClose"
+    ],
+    "accounts_count": 1,
+    "file": "idls/jupiter_dca.json"
+  },
+  "meteora_dlmm": {
+    "idl_account": "7UZRobkzaKVm1RbCH5WdFaYCGzCRjnu3prziHAsYiSyr",
+    "program_id": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "status": "fetched",
+    "version": "0.12.0",
+    "instructions_count": 76,
+    "sample_instructions": [
+      "add_liquidity",
+      "add_liquidity2",
+      "add_liquidity_by_strategy",
+      "add_liquidity_by_strategy2",
+      "add_liquidity_by_strategy_one_side",
+      "add_liquidity_by_weight",
+      "add_liquidity_by_weight2",
+      "add_liquidity_one_side",
+      "add_liquidity_one_side_precise",
+      "add_liquidity_one_side_precise2",
+      "cancel_limit_order",
+      "claim_fee",
+      "claim_fee2",
+      "claim_reward",
+      "claim_reward2"
+    ],
+    "accounts_count": 12,
+    "file": "idls/meteora_dlmm.json"
+  },
+  "meteora_damm_v2": {
+    "idl_account": "F1hSvutXSc9iAvB9bQPmjNDwiN2tCXzazTEEvDgNCBMa",
+    "program_id": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+    "status": "fetched",
+    "version": "0.2.0",
+    "instructions_count": 38,
+    "sample_instructions": [
+      "add_liquidity",
+      "claim_position_fee",
+      "claim_protocol_fee",
+      "claim_reward",
+      "close_config",
+      "close_operator_account",
+      "close_position",
+      "close_token_badge",
+      "create_config",
+      "create_dynamic_config",
+      "create_operator_account",
+      "create_position",
+      "create_token_badge",
+      "dummy_ix",
+      "fix_config_fee_params"
+    ],
+    "accounts_count": 9,
+    "file": "idls/meteora_damm_v2.json"
+  }
+}

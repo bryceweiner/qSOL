@@ -1,0 +1,103 @@
+# QwenSOL Agentic LoRA — Integration Checklist (Post-Deployment)
+
+> Branch: `feat/agentic-lora` (isolated worktree `/Users/bryce/Documents/GitHub/QwenSOL-lora`). Zero files overlapped with unborn `main` so merge is conflict-free.
+
+## 1. Included Branch Files (Already Placed in Repo Layout)
+
+| Path | Purpose |
+|---|---|
+| `schemas/tool_schemas.json` | Verbose single-source-of-truth schema for all 38 tools (`v1.1.0`) |
+| `schemas/compact_tool_schemas.json` | Compact schema (51% smaller, identical validation rules) used for training |
+| `schemas/qsol_tool_call_json.gbnf` | Strict JSON mode grammar for `/v1/agent/query` |
+| `schemas/qsol_tool_call_xml.gbnf` | Native Qwen3.5 `<tool_call><function=...>` XML grammar |
+| `schemas/verified_programs_mainnet.json` | Live mainnet check of all 12 Solana program IDs (slot `483,419,125`) |
+| `schemas/verified_xstocks_mainnet.json` | Live mainnet check of all 5 xStocks Token-2022 mints & 8 extensions |
+| `schemas/dataset_stats.json` | Dataset validation report (6,550 train / 775 holdout, 38/38 tools, 0 errors) |
+| `profiles/{pumpswap,xstocks,solana_defi}.toml` | Declarative program profiles |
+| `idls/{pumpswap,jupiter_v6,jupiter_limit,jupiter_dca,meteora_dlmm,meteora_damm_v2}.json` | Live mainnet Anchor IDLs fetched read-only |
+| `scripts/lora/generate_dataset.py` | Repo-relative deterministic dataset generator (`python3 scripts/lora/generate_dataset.py`) |
+| `scripts/lora/qwen35_chat_template{,_jsonbool}.jinja` | Exact GGUF template + lowercase boolean normalized template |
+| `scripts/lora/{train_qsol_lora.py,eval_qsol_lora.py,export_and_publish_hf.sh,HF_MODEL_CARD.md}` | Training, evaluation, FP16-merge GGUF export, and HF model card |
+
+*(Regenerable `scripts/lora/dataset/*.jsonl` blobs are gitignored via `scripts/lora/.gitignore`. Also note: `raydium_cpmm` and `raydium_clmm` do not publish on-chain `anchor:idl` accounts — pull from `raydium-io/raydium-idl` during integration.)*
+
+> [!WARNING]
+> **Initial `main` commit hygiene:** `third_party/blst` and `third_party/llama.cpp` contain nested `.git` directories (and `third_party/llama.cpp/src/models/moshi.cpp` has a local GCC 15 fix adding `#include "llama-kv-cache.h"`). Decide whether to convert them to proper git submodules or document/vendor them before running `git add .` on `main`.
+
+---
+
+## 2. Live Mainnet Verification Snapshot (Slot `483,419,125`)
+- **All 12/12 Solana program IDs** verified executable on `BPFLoaderUpgradeab1e11111111111111111111111`.
+- **All 5/5 xStocks mints** verified on Token-2022 (`decimals = 8`) with **8 extensions**:
+  `metadataPointer`, `permanentDelegate`, `defaultAccountState`, `scaledUiAmountConfig`, `pausableConfig`, `confidentialTransferMint`, `transferHook`, `tokenMetadata`.
+  - Shared `scaledUiAmount` authority: `S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS`
+  - Shared `pausable` authority: `91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c` (`paused = false`)
+  - Live multipliers observed: `AAPLx=1.003269...` (pending `1.003802...`), `NVDAx=1.001701...` (pending `1.002820...`), `SPYx=1.009765...`, `TSLAx=1`, `CRCLx=1`.
+- **6/8 Anchor IDLs** fetched directly off mainnet (`pumpswap` 27 ixs incl. `buy_exact_quote_in` & `claim_cashback`, `jupiter_v6` 21 ixs, `jupiter_limit` 9 ixs, `jupiter_dca` 12 ixs, `meteora_dlmm` 76 ixs, `meteora_damm_v2` 38 ixs).
+
+---
+
+## 3. Integration Code Changes (Minimal Surface)
+
+### A. Materialized Views in `src/store/store.cpp`
+Add read-optimized SQLite projection tables (populated when `Runtime` decodes matching IDL instructions):
+```sql
+CREATE TABLE IF NOT EXISTS dex_pools (
+  protocol TEXT NOT NULL, pool_type TEXT NOT NULL, pool TEXT PRIMARY KEY,
+  mint_a TEXT NOT NULL, mint_b TEXT NOT NULL,
+  reserve_a TEXT NOT NULL, reserve_b TEXT NOT NULL,
+  fee_bps INTEGER NOT NULL, extra_json TEXT NOT NULL,
+  slot INTEGER NOT NULL, provenance TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dex_swaps (
+  sig TEXT NOT NULL, ix_idx INTEGER NOT NULL, protocol TEXT NOT NULL,
+  pool TEXT NOT NULL, trader TEXT NOT NULL, side TEXT NOT NULL,
+  amount_in TEXT NOT NULL, amount_out TEXT NOT NULL,
+  price_impact_bps INTEGER NOT NULL, slot INTEGER NOT NULL,
+  PRIMARY KEY (sig, ix_idx)
+);
+CREATE TABLE IF NOT EXISTS xstock_mints (
+  mint TEXT PRIMARY KEY, ticker TEXT NOT NULL, decimals INTEGER NOT NULL,
+  supply TEXT NOT NULL, multiplier TEXT NOT NULL,
+  pending_multiplier TEXT, pending_ts INTEGER,
+  paused INTEGER NOT NULL, authorities_json TEXT NOT NULL,
+  slot INTEGER NOT NULL, provenance TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS xstock_events (
+  sig TEXT NOT NULL, ix_idx INTEGER NOT NULL, mint TEXT NOT NULL,
+  event_type TEXT NOT NULL, owner TEXT, raw_delta TEXT,
+  detail_json TEXT NOT NULL, slot INTEGER NOT NULL,
+  PRIMARY KEY (sig, ix_idx)
+);
+CREATE TABLE IF NOT EXISTS jupiter_orders (
+  order_pk TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL,
+  input_mint TEXT NOT NULL, output_mint TEXT NOT NULL,
+  state_json TEXT NOT NULL, slot INTEGER NOT NULL, active INTEGER NOT NULL
+);
+```
+Evict `dex_swaps` and `xstock_events` oldest-slot-first inside `enforce_disk_budget()`; pin live `dex_pools`, `xstock_mints`, and active `jupiter_orders`.
+
+### B. Tool Dispatcher (`src/agent/tool_registry.{hpp,cpp}`)
+- Load active tool subset from `qsol.toml` profile (`enabled_tools`) validated against `schemas/compact_tool_schemas.json`.
+- Expose the exact same registry over:
+  1. `POST /v1/agent/query` in `src/api/api_server.cpp` (max 4 tool hops, `isolate_sequence = true`, returns `{ answer, tool_calls, data, slot, provenance, verified_consensus }`).
+  2. `qsol mcp` (stdio / HTTP MCP server for external agents & trading bots).
+- Deterministic tx drafts stored in an in-memory TTL map keyed by opaque `txh_<16 hex>` handles (never raw keys, never signed inside `qsol`).
+
+### C. External Signer Policy Gate Unix Socket (`unix:///run/qsol/signer.sock`)
+Request JSON from `request_sign_and_send`:
+```json
+{ "tx_handle": "txh_...", "unsigned_tx_b64": "...", "program_ids": ["..."], "max_sol_spend": 1.0, "slippage_bps": 100, "sim_ok": true, "user_confirmed": true, "summary": "..." }
+```
+Response JSON:
+```json
+{ "accepted_by_policy": true, "status": "queued_external_signer", "reason": null, "signature": null }
+```
+
+### D. Triggered DeltaNet Pipelines (`src/llm/llm_engine.cpp`)
+- Add `classify_stream_event(trigger_prompt, gbnf_grammar)` that snapshots → runs classification **without** calling `llama_memory_clear` → restores state, so one-off user prompts stay isolated while configured `[[pipelines]]` actually read the rolling DeltaNet stream!
+
+### E. Dataset Enrichment & Training Run
+1. Capture real anonymized `qsol_svm` simulation traces + live decoded events during EVO-X3 soak and blend into `train_qwen35.jsonl`.
+2. Run `train_qsol_lora.py --rank 16 --merge-fp16 ...` (check `eval_qsol_lora.py` gates: ≥95% tool exact-match, ≥95% schema valid, 100% refusal).
+3. Run `export_and_publish_hf.sh` → inspect SHA-256 sums → upload PEFT LoRA + merged `IQ4_XS` / `Q4_K_M` GGUFs + `HF_MODEL_CARD.md` to HuggingFace.

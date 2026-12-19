@@ -1,0 +1,6 @@
+# Generated datasets & checkpoints (regenerate via scripts/lora/generate_dataset.py)
+dataset/*.jsonl
+out/
+__pycache__/
+*.pyc
+eval_report.json
