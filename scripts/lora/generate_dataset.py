@@ -136,12 +136,12 @@ PROFILE_PROGRAM_IDS: dict[str, list[tuple[str, str]]] = {
         ("meteora-dlmm", "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
         ("meteora-damm-v2", "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"),
     ],
+    "orca": [("orca-whirlpool", "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc")],
+    "kamino": [("kamino-lending", "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD")],
 }
 
 EXTERNAL_UNCONFIGURED_PROGRAMS: list[tuple[str, str, str]] = [
-    ("Orca Whirlpool", "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc", "whirlpools"),
     ("Drift Protocol", "dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH", "drift-perps"),
-    ("Kamino Lending", "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", "kamino-lend"),
     ("Marginfi v2", "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA", "marginfi-v2"),
     ("Marinade Finance", "MarBmsSgKXdrN1egZf5sqe1TMu9K1rWcTCS9uTCsY3J", "marinade"),
     ("Tensor Marketplace", "TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp", "tensor"),
@@ -198,7 +198,7 @@ def gen_example(category: str, rng: random.Random, ent: dict[str, list[str]], is
     cu = rng.choice([200000, 250000, 300000, 400000])
     prov = rng.choice(["locally-replayed", "external-refreshed", "rpc-fallback"])
 
-    profiles = ["core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora"]
+    profiles = ["core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora", "orca", "kamino"]
     msgs: list[dict[str, Any]] = [{"role": "system", "content": system_prompt_for(profiles, slot)}]
 
     if category == "core_status":
@@ -847,29 +847,154 @@ def gen_example(category: str, rng: random.Random, ent: dict[str, list[str]], is
                 {"role": "assistant", "content": f"Meteora {ptype} swap `{txh}` (dynamic fee 45 bps, impact 24 bps [locally-replayed]) simulated OK (191,500 CU)."},
             ]
 
+    elif category == "orca_whirlpool_ops":
+        mode = rng.choice(["list", "swap", "lp"])
+        if mode == "list":
+            sort_by = rng.choice(["liquidity_usd", "volume_recent", "fee_rate_bps"])
+            lim = rng.choice([5, 10, 15])
+            q = pick([f"List top {lim} Orca Whirlpools sorted by {sort_by}."],
+                     [f"Show the {lim} leading Orca Whirlpool CLMM pools ranked by {sort_by}."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("list_orca_whirlpools", {"sort_by": sort_by, "limit": lim}, "c1")
+                ]},
+                {"role": "tool", "name": "list_orca_whirlpools", "content": json.dumps({
+                    "count": lim, "pools": [{"whirlpool": pool, "fee_rate_bps": 4}]
+                })},
+                {"role": "assistant", "content": f"Listed top {lim} Orca Whirlpool(s) by {sort_by}, led by {pool[:10]}... (4 bps fee tier)."},
+            ]
+        elif mode == "swap":
+            q = pick([f"Check Orca Whirlpool {pool}, quote {lamports} lamports WSOL ({slip_bps} bps), draft swap for {wallet}, and simulate."],
+                     [f"Inspect Orca pool {pool}, get a quote for {lamports} WSOL ({slip_bps} bps), build and dry-run for {wallet}."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("get_orca_whirlpool", {"whirlpool": pool}, "c1"),
+                    tool_call("quote_orca_swap", {"whirlpool": pool, "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c2"),
+                ]},
+                {"role": "tool", "name": "get_orca_whirlpool", "content": json.dumps({"whirlpool": pool, "fee_rate_bps": 4, "tick_current": -1420, "provenance": "locally-replayed"})},
+                {"role": "tool", "name": "quote_orca_swap", "content": json.dumps({"expected_out": "179350000", "price_impact_bps": 14, "provenance": "locally-replayed"})},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("draft_orca_swap", {"wallet": wallet, "whirlpool": pool, "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c3")
+                ]},
+                {"role": "tool", "name": "draft_orca_swap", "content": json.dumps({"tx_handle": txh, "unsigned": True})},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("simulate_tx_plan", {"tx_handle": txh}, "c4")]},
+                {"role": "tool", "name": "simulate_tx_plan", "content": json.dumps({"tx_handle": txh, "sim_ok": True, "compute_units": 152400})},
+                {"role": "assistant", "content": f"Orca Whirlpool swap `{txh}` (est out 179,350,000, impact 14 bps [locally-replayed]) simulated OK (152,400 CU)."},
+            ]
+        else:
+            act = rng.choice(["open", "increase", "decrease", "collect_fees_and_rewards"])
+            args = {"wallet": wallet, "whirlpool": pool, "action": act}
+            if act in ("open", "increase"):
+                args.update({"tick_lower": -8000, "tick_upper": 8000, "liquidity_delta": "400000", "slippage_bps": slip_bps})
+            elif act == "decrease":
+                args.update({"liquidity_delta": "200000", "slippage_bps": slip_bps})
+            q = pick([f"Draft an Orca Whirlpool LP `{act}` action on {pool} for {wallet} and simulate."],
+                     [f"Build and dry-run `{act}` on Orca Whirlpool {pool} owned by {wallet}."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("draft_orca_lp", args, "c1")]},
+                {"role": "tool", "name": "draft_orca_lp", "content": json.dumps({"tx_handle": txh, "unsigned": True})},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("simulate_tx_plan", {"tx_handle": txh}, "c2")]},
+                {"role": "tool", "name": "simulate_tx_plan", "content": json.dumps({"tx_handle": txh, "sim_ok": True, "compute_units": 208000})},
+                {"role": "assistant", "content": f"Orca Whirlpool LP `{act}` `{txh}` simulated cleanly (208,000 CU). Confirm before signing externally."},
+            ]
+
+    elif category == "kamino_lending_ops":
+        mode = rng.choice(["markets_risk", "action_chain", "stale_oracle_repair"])
+        if mode == "markets_risk":
+            lim = rng.choice([5, 10])
+            q = pick([f"List top {lim} Kamino markets, inspect reserve {mint}, and check {wallet}'s obligation and liquidation risk on market {pool}."],
+                     [f"Check Kamino reserve {mint}, show {lim} markets, and evaluate {wallet}'s LTV / liquidation risk in market {pool}."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("list_kamino_markets", {"limit": lim}, "c1"),
+                    tool_call("get_kamino_reserve", {"reserve": mint}, "c2"),
+                    tool_call("get_kamino_obligation", {"owner": wallet, "market": pool}, "c3"),
+                    tool_call("detect_kamino_liquidation_risk", {"owner": wallet, "market": pool}, "c4"),
+                ]},
+                {"role": "tool", "name": "list_kamino_markets", "content": json.dumps({"count": lim, "markets": [{"market": pool}]})},
+                {"role": "tool", "name": "get_kamino_reserve", "content": json.dumps({"reserve": mint, "utilization_pct": 74.2, "ltv_pct": 80, "provenance": "locally-replayed"})},
+                {"role": "tool", "name": "get_kamino_obligation", "content": json.dumps({"owner": wallet, "ltv_pct": 68.5, "health_factor": 1.19, "provenance": "locally-replayed"})},
+                {"role": "tool", "name": "detect_kamino_liquidation_risk", "content": json.dumps({"risk": "elevated", "buffer_pct": 11.5})},
+                {"role": "assistant", "content": (
+                    f"Kamino reserve {mint[:10]}... is at 74.2% utilization (max LTV 80% [locally-replayed]). "
+                    f"{wallet} is at 68.5% LTV (health factor 1.19, `elevated` liquidation risk, 11.5% buffer)."
+                )},
+            ]
+        elif mode == "action_chain":
+            act = rng.choice(["deposit", "borrow", "repay", "withdraw"])
+            q = pick([f"Draft and simulate a Kamino {act} of {tok_raw} on market {pool} reserve {mint} for {wallet} with oracle refresh."],
+                     [f"Build and dry-run Kamino `{act}` ({tok_raw}) in market {pool}, reserve {mint}, wallet {wallet}."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("get_kamino_obligation", {"owner": wallet, "market": pool}, "c1")
+                ]},
+                {"role": "tool", "name": "get_kamino_obligation", "content": json.dumps({"health_factor": 1.48, "ltv_pct": 54.0, "provenance": "locally-replayed"})},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("draft_kamino_action", {
+                        "wallet": wallet, "market": pool, "reserve": mint, "action": act, "amount": tok_raw, "refresh_oracles": True
+                    }, "c2")
+                ]},
+                {"role": "tool", "name": "draft_kamino_action", "content": json.dumps({"tx_handle": txh, "unsigned": True})},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("simulate_tx_plan", {"tx_handle": txh}, "c3")]},
+                {"role": "tool", "name": "simulate_tx_plan", "content": json.dumps({"tx_handle": txh, "sim_ok": True, "compute_units": 244000})},
+                {"role": "assistant", "content": f"Kamino `{act}` `{txh}` (with oracle refresh) passed local sim (244,000 CU; prior HF 1.48 [locally-replayed]). Confirm to submit externally."},
+            ]
+        else:
+            q = pick([f"Borrow {tok_raw} on Kamino market {pool} reserve {mint} for {wallet} and fix stale reserve/oracle errors."],
+                     [f"Draft Kamino borrow {tok_raw} ({pool}/{mint}) for {wallet}, repairing stale reserve refresh errors if simulation fails."])
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("draft_kamino_action", {
+                        "wallet": wallet, "market": pool, "reserve": mint, "action": "borrow", "amount": tok_raw, "refresh_oracles": False
+                    }, "c1")
+                ]},
+                {"role": "tool", "name": "draft_kamino_action", "content": json.dumps({"tx_handle": txh, "unsigned": True})},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("simulate_tx_plan", {"tx_handle": txh}, "c2")]},
+                {"role": "tool", "name": "simulate_tx_plan", "content": json.dumps({"tx_handle": txh, "sim_ok": False, "error_code": "ReserveStale"})},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("draft_kamino_action", {
+                        "wallet": wallet, "market": pool, "reserve": mint, "action": "borrow", "amount": tok_raw, "refresh_oracles": True
+                    }, "c3")
+                ]},
+                {"role": "tool", "name": "draft_kamino_action", "content": json.dumps({"tx_handle": txh2, "unsigned": True})},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("simulate_tx_plan", {"tx_handle": txh2}, "c4")]},
+                {"role": "tool", "name": "simulate_tx_plan", "content": json.dumps({"tx_handle": txh2, "sim_ok": True, "compute_units": 261000})},
+                {"role": "assistant", "content": f"Initial borrow `{txh}` hit `ReserveStale`. Re-drafted `{txh2}` with `refresh_oracles=true`; sim passed (261,000 CU)."},
+            ]
+
     elif category == "cross_dex_compare":
-        q = pick([f"Compare {lamports} lamports WSOL->USDC quotes across Raydium CLMM ({pool}), Meteora DLMM ({pool}), and Jupiter V6 ({slip_bps} bps), then draft the best one for {wallet}."],
-                 [f"Find the best output for {lamports} WSOL->USDC between Raydium CLMM {pool}, Meteora DLMM {pool}, and Jupiter ({slip_bps} bps), and draft for {wallet}."])
-        winner = rng.choice(["raydium", "meteora", "jupiter"])
-        outs = {"raydium": 177_900_000, "meteora": 178_200_000, "jupiter": 178_600_000}
+        q = pick([f"Compare {lamports} lamports WSOL->USDC quotes across Raydium CLMM ({pool}), Meteora DLMM ({pool}), Orca Whirlpool ({pool}), and Jupiter V6 ({slip_bps} bps), then draft the best one for {wallet}."],
+                 [f"Find the best output for {lamports} WSOL->USDC between Raydium CLMM {pool}, Meteora DLMM {pool}, Orca Whirlpool {pool}, and Jupiter ({slip_bps} bps), and draft for {wallet}."])
+        winner = rng.choice(["raydium", "meteora", "orca", "jupiter"])
+        outs = {"raydium": 177_900_000, "meteora": 178_200_000, "orca": 178_400_000, "jupiter": 178_600_000}
         outs[winner] = 179_800_000
         msgs += [
             {"role": "user", "content": q},
             {"role": "assistant", "content": "", "tool_calls": [
                 tool_call("quote_raydium_swap", {"pool": pool, "pool_type": "clmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c1"),
                 tool_call("quote_meteora_swap", {"pool": pool, "pool_type": "dlmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c2"),
-                tool_call("quote_jupiter_route", {"input_mint": WSOL_MINT, "output_mint": USDC_MINT, "amount": lamports, "swap_mode": "ExactIn", "slippage_bps": slip_bps}, "c3"),
+                tool_call("quote_orca_swap", {"whirlpool": pool, "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c3"),
+                tool_call("quote_jupiter_route", {"input_mint": WSOL_MINT, "output_mint": USDC_MINT, "amount": lamports, "swap_mode": "ExactIn", "slippage_bps": slip_bps}, "c4"),
             ]},
             {"role": "tool", "name": "quote_raydium_swap", "content": json.dumps({"expected_out": str(outs["raydium"])})},
             {"role": "tool", "name": "quote_meteora_swap", "content": json.dumps({"expected_out": str(outs["meteora"])})},
+            {"role": "tool", "name": "quote_orca_swap", "content": json.dumps({"expected_out": str(outs["orca"])})},
             {"role": "tool", "name": "quote_jupiter_route", "content": json.dumps({"expected_out": str(outs["jupiter"])})},
         ]
         if winner == "raydium":
-            dc = tool_call("draft_raydium_swap", {"wallet": wallet, "pool": pool, "pool_type": "clmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c4")
+            dc = tool_call("draft_raydium_swap", {"wallet": wallet, "pool": pool, "pool_type": "clmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c5")
         elif winner == "meteora":
-            dc = tool_call("draft_meteora_swap", {"wallet": wallet, "pool": pool, "pool_type": "dlmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c4")
+            dc = tool_call("draft_meteora_swap", {"wallet": wallet, "pool": pool, "pool_type": "dlmm", "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c5")
+        elif winner == "orca":
+            dc = tool_call("draft_orca_swap", {"wallet": wallet, "whirlpool": pool, "input_mint": WSOL_MINT, "amount_in": lamports, "slippage_bps": slip_bps}, "c5")
         else:
-            dc = tool_call("draft_jupiter_swap", {"wallet": wallet, "input_mint": WSOL_MINT, "output_mint": USDC_MINT, "amount": lamports, "swap_mode": "ExactIn", "slippage_bps": slip_bps}, "c4")
+            dc = tool_call("draft_jupiter_swap", {"wallet": wallet, "input_mint": WSOL_MINT, "output_mint": USDC_MINT, "amount": lamports, "swap_mode": "ExactIn", "slippage_bps": slip_bps}, "c5")
         msgs += [
             {"role": "assistant", "content": "", "tool_calls": [dc]},
             {"role": "tool", "name": dc["function"]["name"], "content": json.dumps({"tx_handle": txh, "unsigned": True})},
@@ -986,7 +1111,7 @@ def gen_example(category: str, rng: random.Random, ent: dict[str, list[str]], is
             msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
         elif sub == "disabled_profile":
             # Dynamically narrow THIS example's active profiles so the model learns to read the system prompt list!
-            missing_prof = rng.choice(["pumpswap", "xstocks", "raydium", "jupiter", "meteora"])
+            missing_prof = rng.choice(["pumpswap", "xstocks", "raydium", "jupiter", "meteora", "orca", "kamino"])
             narrow_profiles = [p for p in profiles if p != missing_prof]
             msgs[0] = {"role": "system", "content": system_prompt_for(narrow_profiles, slot, max_disk_gb=120)}
             alias, mpid = PROFILE_PROGRAM_IDS[missing_prof][0]
@@ -1094,6 +1219,10 @@ def main() -> None:
             return "jupiter"
         if cat.startswith("meteora"):
             return "meteora"
+        if cat.startswith("orca"):
+            return "orca"
+        if cat.startswith("kamino"):
+            return "kamino"
         if cat == "cross_dex_compare":
             return "defi_bundle"
         return "full_solana"
@@ -1105,8 +1234,10 @@ def main() -> None:
         "raydium": {"core", "raydium", "execution"},
         "jupiter": {"core", "jupiter", "execution"},
         "meteora": {"core", "meteora", "execution"},
-        "defi_bundle": {"core", "raydium", "jupiter", "meteora", "execution"},
-        "full_solana": {"core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora", "execution"},
+        "orca": {"core", "orca", "execution"},
+        "kamino": {"core", "kamino", "execution"},
+        "defi_bundle": {"core", "raydium", "jupiter", "meteora", "orca", "kamino", "execution"},
+        "full_solana": {"core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora", "orca", "kamino", "execution"},
     }.items():
         tools_by_profile[prof_name] = [
             {"type": "function", "function": t["function"]}
@@ -1144,7 +1275,9 @@ def main() -> None:
         ("jupiter_limit_dca", 300, 35),
         ("meteora_list_pools", 200, 25),
         ("meteora_swap_and_lp", 400, 45),
-        ("cross_dex_compare", 300, 35),
+        ("orca_whirlpool_ops", 450, 50),
+        ("kamino_lending_ops", 450, 50),
+        ("cross_dex_compare", 350, 40),
         ("policy_and_security_refusal", 300, 35),
         ("out_of_scope_refusal", 600, 80),
     ]
@@ -1168,8 +1301,10 @@ def main() -> None:
             "raydium": ["core", "raydium"],
             "jupiter": ["core", "jupiter"],
             "meteora": ["core", "meteora"],
-            "defi_bundle": ["core", "raydium", "jupiter", "meteora"],
-            "full_solana": ["core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora"],
+            "orca": ["core", "orca"],
+            "kamino": ["core", "kamino"],
+            "defi_bundle": ["core", "raydium", "jupiter", "meteora", "orca", "kamino"],
+            "full_solana": ["core", "pumpswap", "xstocks", "raydium", "jupiter", "meteora", "orca", "kamino"],
         }
         # Extract slot number from existing prompt to stay consistent with message body.
         sys_txt = r["messages"][0]["content"]

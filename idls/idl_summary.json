@@ -196,5 +196,57 @@
     ],
     "accounts_count": 9,
     "file": "idls/meteora_damm_v2.json"
+  },
+  "orca_whirlpool": {
+    "idl_account": "2KFqE4RWoPVbvodo8vbggCFeHPS8TDvgpwp79ALMrcyn",
+    "program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "status": "fetched",
+    "version": "0.9.0",
+    "instructions_count": 66,
+    "sample_instructions": [
+      "close_bundled_position",
+      "close_position",
+      "close_position_with_token_extensions",
+      "collect_fees",
+      "collect_fees_v2",
+      "collect_protocol_fees",
+      "collect_protocol_fees_v2",
+      "collect_reward",
+      "collect_reward_v2",
+      "decrease_liquidity",
+      "decrease_liquidity_v2",
+      "delete_position_bundle",
+      "delete_token_badge",
+      "idl_include",
+      "increase_liquidity"
+    ],
+    "accounts_count": 12,
+    "file": "idls/orca_whirlpool.json"
+  },
+  "kamino_lending": {
+    "idl_account": "8qLKwp1fk8WyqmzarkuMeZEX3AzL4VDSmA2UZTKT2aCJ",
+    "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+    "status": "fetched",
+    "version": "1.28.1",
+    "instructions_count": 67,
+    "sample_instructions": [
+      "initLendingMarket",
+      "updateLendingMarket",
+      "updateLendingMarketOwner",
+      "initReserve",
+      "cloneReserveConfig",
+      "initFarmsForReserve",
+      "updateReserveConfig",
+      "redeemFees",
+      "withdrawProtocolFee",
+      "seedDepositOnInitReserve",
+      "topupReserveRewards",
+      "socializeLoss",
+      "socializeLossV2",
+      "markObligationForDeleveraging",
+      "refreshReserve"
+    ],
+    "accounts_count": 10,
+    "file": "idls/kamino_lending.json"
   }
 }

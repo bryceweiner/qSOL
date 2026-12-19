@@ -4,7 +4,7 @@
 
 [profile]
 name = "solana_defi"
-description = "Purpose-scoped Solana DeFi node retaining Raydium (AMM v4/CPMM/CLMM), Jupiter (V6/Limit/DCA), and Meteora (DLMM/DAMM v2) state with policy-gated tx drafting."
+description = "Purpose-scoped Solana DeFi node retaining Raydium (AMM v4/CPMM/CLMM), Jupiter (V6/Limit/DCA), Meteora (DLMM/DAMM v2), Orca Whirlpool, and Kamino Lending state with policy-gated tx drafting."
 enabled_tools = [
   "get_slot_status", "get_account_info", "get_token_balances",
   "get_tx_summary", "get_recent_events", "decode_instruction",
@@ -14,6 +14,10 @@ enabled_tools = [
   "draft_jupiter_limit_order", "draft_jupiter_dca",
   "list_meteora_pools", "get_meteora_pool", "quote_meteora_swap",
   "draft_meteora_swap", "draft_meteora_add_liquidity",
+  "list_orca_whirlpools", "get_orca_whirlpool", "quote_orca_swap",
+  "draft_orca_swap", "draft_orca_lp",
+  "list_kamino_markets", "get_kamino_reserve", "get_kamino_obligation",
+  "detect_kamino_liquidation_risk", "draft_kamino_action",
   "simulate_tx_plan", "request_sign_and_send",
 ]
 
@@ -71,6 +75,20 @@ alias = "meteora-damm-v2"
 max_disk_gb = 20
 save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
 
+[[programs]]
+id = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"
+alias = "orca-whirlpool"
+idl = "./idls/orca_whirlpool.json"
+max_disk_gb = 25
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[[programs]]
+id = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+alias = "kamino-lending"
+idl = "./idls/kamino_lending.json"
+max_disk_gb = 25
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
 [signer_policy]
 mode = "confirm-always"
 allow_programs = [
@@ -83,6 +101,8 @@ allow_programs = [
   "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M",
   "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
   "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+  "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
 ]
 max_sol_per_tx = 5.0
 max_slippage_bps = 300

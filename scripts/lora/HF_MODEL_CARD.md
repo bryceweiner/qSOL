@@ -13,6 +13,8 @@ tags:
   - raydium
   - jupiter
   - meteora
+  - orca
+  - kamino
 language:
   - en
 ---
@@ -22,14 +24,17 @@ language:
 A single unified tool-calling LoRA (and merged GGUF release) fine-tuned on **`Qwen/Qwen3.5-0.8B`** to serve as the plain-English agentic interface for **QwenSOL**, a lightweight consensus-verified Solana developer node.
 
 ## What It Does
-Turns plain-English requests into **verified, GBNF-constrained tool calls** across 38 native Solana tools:
+Turns plain-English requests into **verified, GBNF-constrained tool calls** across 48 native Solana tools:
 - **Core node:** slot status, account provenance (`locally-replayed`, `external-refreshed`, `rpc-fallback`, `dirty-skipped`), indexed SPL/Token-2022 balances, tx summaries, event stream, Anchor IDL decoding.
 - **PumpSwap (`pAMMBay6...`):** pools, swaps, anomaly checks, deterministic quotes, LP deposit/withdraw, `extend_account` repair, permissionless creator fee sweeps.
 - **xStocks (Backed Finance Token-2022):** `AAPLx`, `TSLAx`, `NVDAx`, `SPYx`, `CRCLx` — distinguishes raw ledger units vs. `ScaledUiAmountConfig` multiplier, tracks pause/freeze/authority corporate actions.
 - **Raydium (`AMM v4` / `CPMM` / `CLMM` / `Router`):** pool reads, quotes, swaps, CLMM LP actions.
 - **Jupiter (`V6` / `Limit` / `DCA`):** multi-hop route quotes, ExactIn/ExactOut swaps, open orders, limit orders, DCA open/close.
 - **Meteora (`DLMM` / `DAMM v2`):** bin-based & dynamic-fee pools, swaps, LP deposits.
+- **Orca Whirlpool (`whirLbMi...`):** pool reads, quotes, swaps (`swap`/`swap_v2`), concentrated-LP actions.
+- **Kamino Lending (`KLend2g3...`):** markets, reserves, obligations/LTV, liquidation risk detection, deposit/borrow/repay/withdraw (`refresh_oracles`).
 - **Execution safety:** `simulate_tx_plan` (local `qsol_svm` dry-run + error self-repair) and `request_sign_and_send` (opaque `tx_handle` → external policy-gated signer).
+- **Dynamic scope awareness:** reads `Retained program IDs` from system prompt; refuses unconfigured Solana programs (e.g. Drift, Marginfi v2, Marinade, Tensor), disabled profiles, evicted history, or EVM chains with copy-pasteable `qsol.toml` remediation snippets.
 
 ## Safety Boundary
 - **Zero private keys inside the model or `qsol`.**

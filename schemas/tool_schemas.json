@@ -1,6 +1,6 @@
 {
-  "schema_version": "1.1.0",
-  "description": "Single-source-of-truth toolset schemas for QwenSOL purpose-scoped Solana agents (Core + PumpSwap + xStocks + Raydium + Jupiter + Meteora + Policy-Gated Execution). Used to drive C++ dispatcher validation, GBNF grammar generation, MCP exposure, and Qwen3.5-0.8B LoRA synthetic training data.",
+  "schema_version": "1.2.0",
+  "description": "Single-source-of-truth toolset schemas for QwenSOL v1 (Core + PumpSwap + xStocks + Raydium + Jupiter + Meteora + Orca Whirlpool + Kamino Lending + Policy-Gated Execution).",
   "programs": {
     "pumpswap": {
       "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
@@ -39,6 +39,14 @@
       "damm_v2_pool_authority": "HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC",
       "legacy_damm_v1_program_id": "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB",
       "source_note": "DLMM uses discrete bin_arrays; DAMM v2 uses position NFTs (Token-2022) and optional concentrated ranges."
+    },
+    "orca": {
+      "whirlpool_program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+      "idl": "idls/orca_whirlpool.json"
+    },
+    "kamino": {
+      "lending_program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "idl": "idls/kamino_lending.json"
     }
   },
   "tools": [
@@ -154,7 +162,9 @@
                 "xstocks",
                 "raydium",
                 "jupiter",
-                "meteora"
+                "meteora",
+                "orca",
+                "kamino"
               ],
               "description": "Filter events by retained program profile."
             },
@@ -194,7 +204,9 @@
                 "xstocks",
                 "raydium",
                 "jupiter",
-                "meteora"
+                "meteora",
+                "orca",
+                "kamino"
               ],
               "description": "Program profile whose IDL to decode against."
             },
@@ -1471,6 +1483,353 @@
             "amount_x",
             "amount_y",
             "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "list_orca_whirlpools",
+        "description": "List retained Orca Whirlpool CLMM pools sorted by liquidity, volume, or fee tier.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "liquidity_usd",
+                "volume_recent",
+                "fee_rate_bps"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "sort_by",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "get_orca_whirlpool",
+        "description": "Fetch locally replayed Orca Whirlpool state (tick_current, sqrt_price, fee_rate_bps, tick_spacing, liquidity, provenance).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "whirlpool"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "quote_orca_swap",
+        "description": "Compute a deterministic swap quote on a locally replayed Orca Whirlpool across tick arrays.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "whirlpool",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "draft",
+      "function": {
+        "name": "draft_orca_swap",
+        "description": "Build an unsigned Orca Whirlpool swap transaction (swap/swap_v2 with Token-2022 & tick arrays) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "sqrt_price_limit": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "compute_unit_limit": {
+              "type": "integer",
+              "minimum": 50000,
+              "maximum": 1400000
+            }
+          },
+          "required": [
+            "wallet",
+            "whirlpool",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "draft",
+      "function": {
+        "name": "draft_orca_lp",
+        "description": "Build an unsigned Orca Whirlpool concentrated-LP action (open/increase/decrease/collect_fees_and_rewards) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "open",
+                "increase",
+                "decrease",
+                "collect_fees_and_rewards"
+              ]
+            },
+            "tick_lower": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "tick_upper": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "liquidity_delta": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "whirlpool",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "list_kamino_markets",
+        "description": "List retained Kamino Lending (KLend) markets with TVL, reserve count, and utilization summary.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "get_kamino_reserve",
+        "description": "Fetch locally replayed Kamino Lending reserve state (supply/borrow APY, utilization, LTV, liquidation threshold, oracle price status, provenance).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "reserve"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "get_kamino_obligation",
+        "description": "Return a wallet's Kamino Lending obligation state including deposits, borrows, current LTV, borrow limit, health factor, and provenance.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "detect_kamino_liquidation_risk",
+        "description": "Evaluate liquidation risk for a Kamino obligation or market across recent verified slots (health factor drop, LTV proximity, oracle staleness).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "draft",
+      "function": {
+        "name": "draft_kamino_action",
+        "description": "Build an unsigned Kamino Lending transaction (deposit, borrow, repay, or withdraw with required refresh_reserve/refresh_obligation prefix) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "deposit",
+                "borrow",
+                "repay",
+                "withdraw"
+              ]
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "refresh_oracles": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "wallet",
+            "market",
+            "reserve",
+            "action",
+            "amount"
           ],
           "additionalProperties": false
         }

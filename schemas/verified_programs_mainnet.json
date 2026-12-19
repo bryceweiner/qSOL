@@ -72,6 +72,18 @@
       "exists": true,
       "executable": true,
       "owner": "BPFLoaderUpgradeab1e11111111111111111111111"
+    },
+    "orca_whirlpool": {
+      "program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+      "exists": true,
+      "executable": true,
+      "owner": "BPFLoaderUpgradeab1e11111111111111111111111"
+    },
+    "kamino_lending": {
+      "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "exists": true,
+      "executable": true,
+      "owner": "BPFLoaderUpgradeab1e11111111111111111111111"
     }
   }
 }

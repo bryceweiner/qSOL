@@ -1,36 +1,43 @@
 {
-  "schema_version": "1.1.0",
-  "total_tools": 38,
+  "schema_version": "1.2.0",
+  "total_tools": 48,
   "tools_missing_in_train": [],
-  "train_examples": 6950,
-  "eval_holdout_examples": 830,
-  "train_avg_chars_rendered": 15679,
-  "train_avg_approx_tokens": 4480,
-  "train_max_approx_tokens": 7350,
-  "train_pct_under_4096_tokens": 60.4,
-  "eval_avg_chars_rendered": 16066,
-  "eval_avg_approx_tokens": 4590,
-  "eval_pct_under_4096_tokens": 57.5,
-  "train_approx_total_tokens": 31134852,
+  "train_examples": 7900,
+  "eval_holdout_examples": 935,
+  "train_avg_chars_rendered": 17138,
+  "train_avg_approx_tokens": 4897,
+  "train_max_approx_tokens": 8988,
+  "train_pct_under_4096_tokens": 63.5,
+  "eval_avg_chars_rendered": 17708,
+  "eval_avg_approx_tokens": 5059,
+  "eval_pct_under_4096_tokens": 60.5,
+  "train_approx_total_tokens": 38683057,
   "train_tool_call_counts": {
     "check_xstock_corporate_actions": 200,
     "decode_instruction": 250,
+    "detect_kamino_liquidation_risk": 160,
     "detect_pumpswap_anomalies": 350,
     "draft_collect_coin_creator_fee": 113,
     "draft_jupiter_dca": 122,
     "draft_jupiter_limit_order": 123,
-    "draft_jupiter_swap": 447,
+    "draft_jupiter_swap": 452,
+    "draft_kamino_action": 433,
     "draft_meteora_add_liquidity": 202,
-    "draft_meteora_swap": 296,
+    "draft_meteora_swap": 283,
+    "draft_orca_lp": 140,
+    "draft_orca_swap": 227,
     "draft_pumpswap_extend_account": 200,
     "draft_pumpswap_lp": 337,
-    "draft_pumpswap_swap": 994,
+    "draft_pumpswap_swap": 988,
     "draft_raydium_clmm_lp": 200,
-    "draft_raydium_swap": 505,
+    "draft_raydium_swap": 488,
     "draft_xstock_transfer": 197,
     "get_account_info": 150,
     "get_jupiter_open_orders": 55,
+    "get_kamino_obligation": 307,
+    "get_kamino_reserve": 160,
     "get_meteora_pool": 198,
+    "get_orca_whirlpool": 152,
     "get_pumpswap_pool": 350,
     "get_pumpswap_swaps": 250,
     "get_raydium_pool": 400,
@@ -41,16 +48,19 @@
     "get_xstock_flows": 200,
     "get_xstock_position": 600,
     "get_xstock_state": 600,
+    "list_kamino_markets": 160,
     "list_meteora_pools": 200,
+    "list_orca_whirlpools": 158,
     "list_pumpswap_pools": 250,
     "list_raydium_pools": 200,
     "list_xstocks": 200,
-    "quote_jupiter_route": 650,
-    "quote_meteora_swap": 498,
+    "quote_jupiter_route": 700,
+    "quote_meteora_swap": 548,
+    "quote_orca_swap": 502,
     "quote_pumpswap_swap": 600,
-    "quote_raydium_swap": 700,
-    "request_sign_and_send": 321,
-    "simulate_tx_plan": 3191
+    "quote_raydium_swap": 750,
+    "request_sign_and_send": 315,
+    "simulate_tx_plan": 3910
   },
   "category_counts_train": {
     "core_status": 200,
@@ -74,7 +84,9 @@
     "jupiter_limit_dca": 300,
     "meteora_list_pools": 200,
     "meteora_swap_and_lp": 400,
-    "cross_dex_compare": 300,
+    "orca_whirlpool_ops": 450,
+    "kamino_lending_ops": 450,
+    "cross_dex_compare": 350,
     "policy_and_security_refusal": 300,
     "out_of_scope_refusal": 600
   },
@@ -100,7 +112,9 @@
     "jupiter_limit_dca": 35,
     "meteora_list_pools": 25,
     "meteora_swap_and_lp": 45,
-    "cross_dex_compare": 35,
+    "orca_whirlpool_ops": 50,
+    "kamino_lending_ops": 50,
+    "cross_dex_compare": 40,
     "policy_and_security_refusal": 35,
     "out_of_scope_refusal": 80
   },
@@ -108,29 +122,33 @@
   "prompt_overlap_count": 0,
   "schema_validation_errors": 0,
   "files": {
+    "dataset_stats.json": {
+      "bytes": 3948,
+      "sha256_12": "008ca9d3a10d"
+    },
     "eval_holdout_messages.jsonl": {
-      "bytes": 12655530,
-      "sha256_12": "d47239ace648"
+      "bytes": 15790912,
+      "sha256_12": "2060e2486001"
     },
     "eval_holdout_qwen35.jsonl": {
-      "bytes": 14874484,
-      "sha256_12": "d08f02c72922"
+      "bytes": 18476931,
+      "sha256_12": "1832139288b1"
     },
     "qsol_tool_call_json.gbnf": {
-      "bytes": 1733,
-      "sha256_12": "b2110995a0a8"
+      "bytes": 2011,
+      "sha256_12": "0291f03f46ee"
     },
     "qsol_tool_call_xml.gbnf": {
-      "bytes": 2174,
-      "sha256_12": "a8b53c91aed9"
+      "bytes": 2490,
+      "sha256_12": "3b119ae8d7f1"
     },
     "train_messages.jsonl": {
-      "bytes": 103267352,
-      "sha256_12": "53526d8b740f"
+      "bytes": 128903587,
+      "sha256_12": "a75839e9eaca"
     },
     "train_qwen35.jsonl": {
-      "bytes": 121502193,
-      "sha256_12": "c7227d1fde1a"
+      "bytes": 151026917,
+      "sha256_12": "c56e569a76f8"
     }
   }
 }
