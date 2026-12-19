@@ -1,0 +1,66 @@
+[package]
+name = "qsol-svm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+description = "Thin C ABI wrapping Agave 4.5.1 SVM, shred decoding, and IDL parsing for QwenSOL"
+
+[lib]
+name = "qsol_svm"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+bs58 = "0.5.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wincode = "0.6.3"
+
+# Agave 4.5.x exact protocol & SVM dependencies (Rust 1.99.1)
+solana-account = "5.4.0"
+solana-address-lookup-table-interface = "4.0.0"
+solana-bpf-loader-program = "4.5.1"
+solana-clock = "4.0.0"
+solana-compute-budget = "4.5.1"
+solana-compute-budget-program = "4.5.1"
+solana-epoch-schedule = "3.4.0"
+solana-fee-structure = "4.1.0"
+solana-hash = "4.7.0"
+solana-instruction = "4.0.0"
+solana-instruction-error = "3.1.0"
+solana-message = { version = "6.0.0", features = ["serde"] }
+solana-program-runtime = "4.5.1"
+solana-pubkey = "4.4.0"
+solana-rent = "4.5.0"
+solana-sbpf = "0.27.0"
+solana-sdk-ids = "3.1.0"
+solana-signature = "3.6.0"
+solana-slot-hashes = "4.0.0"
+solana-svm = { version = "4.5.1", features = ["agave-unstable-api", "dev-context-only-utils"] }
+solana-svm-callback = "4.5.1"
+solana-svm-feature-set = "4.5.1"
+solana-svm-log-collector = "4.5.1"
+solana-svm-timings = "4.5.1"
+solana-svm-transaction = "8.0.0"
+solana-syscalls = "4.5.1"
+solana-system-program = "4.5.1"
+solana-sysvar = "5.0.0"
+solana-sysvar-id = "3.1.0"
+solana-transaction = { version = "6.0.0", features = ["serde", "blake3", "wincode"] }
+solana-transaction-context = "4.5.1"
+solana-transaction-error = "4.1.0"
+agave-feature-set = "4.5.1"
+agave-precompiles = "4.5.1"
+agave-shred-wire-format = { version = "4.5.1", features = ["agave-unstable-api"] }
+agave-votor-messages = "4.5.1"
+reed-solomon-erasure = "6.0.0"
+solana-bls-signatures = "4.1.0"
+solana-entry = { version = "4.5.1", features = ["agave-unstable-api"] }
+sha2 = "0.10"
+bincode = { version = "1.3" }
+
+[dev-dependencies]
+solana-keypair = "4.0.1"
+solana-signer = "4.0.0"
+solana-system-interface = "3.3.0"

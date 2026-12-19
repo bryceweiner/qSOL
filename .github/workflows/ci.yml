@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config libssl-dev libsqlite3-dev libclang-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Syntax-check shell scripts
+        run: bash -n scripts/*.sh
+
+      - name: Bootstrap pinned third-party dependencies
+        run: bash scripts/bootstrap.sh
+
+      - name: Run Rust SVM tests
+        run: cargo test --manifest-path crates/qsol-svm/Cargo.toml
+
+      - name: Configure and build (cpu-only)
+        run: |
+          cmake --preset cpu-only
+          cmake --build --preset cpu-only -j "$(nproc)"
+
+      - name: Run C++ unit and integration tests
+        run: ctest --preset cpu-only --output-on-failure

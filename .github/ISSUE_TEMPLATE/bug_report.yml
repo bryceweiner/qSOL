@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a bug, crash, consensus mismatch, or RPC parity issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: What happened vs. what you expected?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Commands, config snippet (redact tokens/keys/private endpoints), and logs
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Build preset / LLM backend
+      options:
+        - macos-metal
+        - linux-vulkan
+        - linux-rocm-gfx1151
+        - linux-cuda
+        - cpu-only
+        - LLM disabled
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, CPU/GPU, commit SHA, Rust version
+      placeholder: "Ubuntu 24.04, Apple M-series / AMD RADV, commit abc1234, rustc 1.99.1"
+    validations:
+      required: true

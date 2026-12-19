@@ -1,0 +1,30 @@
+[Unit]
+Description=QwenSOL Developer Light Node
+After=network-online.target time-sync.target qsol-relay.service
+Wants=network-online.target qsol-relay.service
+RequiresMountsFor=/var/lib/qsol
+
+[Service]
+Type=simple
+User=qsol
+Group=qsol
+SupplementaryGroups=render video
+Environment=ROCBLAS_USE_HIPBLASLT=1
+ExecStart=/opt/qsol/bin/qsol run --config /etc/qsol/qsol.toml
+Restart=on-failure
+RestartSec=10s
+KillSignal=SIGINT
+TimeoutStopSec=30s
+
+MemoryHigh=2G
+MemoryMax=4G
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/qsol
+ReadOnlyPaths=/etc/qsol /opt/qsol
+
+[Install]
+WantedBy=multi-user.target

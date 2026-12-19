@@ -1,0 +1,26 @@
+[Unit]
+Description=QwenSOL Stateless Proof-Carrying Relay
+After=network-online.target time-sync.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/qsol
+
+[Service]
+Type=simple
+User=qsol
+Group=qsol
+ExecStart=/opt/qsol/bin/qsol-relay --listen 127.0.0.1:9443 --turbine-udp-port 8100 --gossip-port 8101 --entrypoint entrypoint.mainnet-beta.solana.com:8001 --entrypoint entrypoint2.mainnet-beta.solana.com:8001 --rpc-bootstrap https://api.mainnet-beta.solana.com --state-dir /var/lib/qsol/relay --shred-version 50093
+Restart=on-failure
+RestartSec=10s
+KillSignal=SIGINT
+
+MemoryHigh=512M
+MemoryMax=1G
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/qsol
+ReadOnlyPaths=/etc/qsol /opt/qsol
+
+[Install]
+WantedBy=multi-user.target

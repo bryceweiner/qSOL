@@ -1,0 +1,88 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "QSOL_ENABLE_LLM": "ON",
+        "QSOL_ENABLE_YELLOWSTONE": "OFF",
+        "QSOL_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "macos-metal",
+      "displayName": "macOS Apple Silicon (Metal)",
+      "inherits": "base",
+      "cacheVariables": {
+        "QSOL_LLM_BACKEND": "metal",
+        "GGML_METAL": "ON",
+        "GGML_METAL_EMBED_LIBRARY": "ON"
+      }
+    },
+    {
+      "name": "linux-vulkan",
+      "displayName": "Linux (Vulkan)",
+      "inherits": "base",
+      "cacheVariables": {
+        "QSOL_LLM_BACKEND": "vulkan",
+        "GGML_VULKAN": "ON"
+      }
+    },
+    {
+      "name": "linux-rocm-gfx1151",
+      "displayName": "Linux (ROCm/HIP gfx1151)",
+      "inherits": "base",
+      "cacheVariables": {
+        "QSOL_LLM_BACKEND": "rocm",
+        "GGML_HIP": "ON",
+        "AMDGPU_TARGETS": "gfx1151",
+        "GGML_HIP_ROCWMMA_FATTN": "ON"
+      }
+    },
+    {
+      "name": "linux-cuda",
+      "displayName": "Linux CUDA (Best Effort)",
+      "inherits": "base",
+      "cacheVariables": {
+        "QSOL_LLM_BACKEND": "cuda",
+        "GGML_CUDA": "ON"
+      }
+    },
+    {
+      "name": "cpu-only",
+      "displayName": "CPU Only (CI / Minimal Fallback)",
+      "inherits": "base",
+      "cacheVariables": {
+        "QSOL_LLM_BACKEND": "cpu",
+        "GGML_METAL": "OFF",
+        "GGML_VULKAN": "OFF",
+        "GGML_HIP": "OFF",
+        "GGML_CUDA": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "macos-metal", "configurePreset": "macos-metal" },
+    { "name": "linux-vulkan", "configurePreset": "linux-vulkan" },
+    { "name": "linux-rocm-gfx1151", "configurePreset": "linux-rocm-gfx1151" },
+    { "name": "linux-cuda", "configurePreset": "linux-cuda" },
+    { "name": "cpu-only", "configurePreset": "cpu-only" }
+  ],
+  "testPresets": [
+    { "name": "macos-metal", "configurePreset": "macos-metal", "output": { "outputOnFailure": true } },
+    { "name": "linux-vulkan", "configurePreset": "linux-vulkan", "output": { "outputOnFailure": true } },
+    { "name": "linux-rocm-gfx1151", "configurePreset": "linux-rocm-gfx1151", "output": { "outputOnFailure": true } },
+    { "name": "cpu-only", "configurePreset": "cpu-only", "output": { "outputOnFailure": true } }
+  ]
+}

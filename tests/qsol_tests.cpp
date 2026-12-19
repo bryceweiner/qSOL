@@ -1,0 +1,594 @@
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+
+#include "api/api_server.hpp"
+#include "consensus/consensus.hpp"
+#include "core/config.hpp"
+#include "core/encoding.hpp"
+#include "core/http_client.hpp"
+#include "llm/llm_engine.hpp"
+#include "qsol/billing_hook.hpp"
+#include "qsol/qsol_svm.h"
+#include "relay/relay.hpp"
+#include "relay/turbine_ingest.hpp"
+#include "runtime/runtime.hpp"
+#include "source/source.hpp"
+#include "store/store.hpp"
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passed = 0;
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::cerr << "FAIL at line " << __LINE__ << ": " #cond "\n"; \
+        std::abort(); \
+    } \
+} while (0)
+
+void make_ed25519_keypair(qsol::Pubkey& pk, EVP_PKEY*& pkey) {
+    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
+    CHECK(kctx != nullptr);
+    CHECK(EVP_PKEY_keygen_init(kctx) == 1);
+    pkey = nullptr;
+    CHECK(EVP_PKEY_keygen(kctx, &pkey) == 1);
+    EVP_PKEY_CTX_free(kctx);
+    size_t len = 32;
+    CHECK(EVP_PKEY_get_raw_public_key(pkey, pk.data(), &len) == 1 && len == 32);
+}
+
+qsol::Signature64 sign_ed25519(EVP_PKEY* pkey, const uint8_t* msg, size_t len) {
+    qsol::Signature64 sig{};
+    size_t slen = 64;
+    EVP_MD_CTX* mctx = EVP_MD_CTX_new();
+    CHECK(EVP_DigestSignInit(mctx, nullptr, nullptr, nullptr, pkey) == 1);
+    CHECK(EVP_DigestSign(mctx, sig.data(), &slen, msg, len) == 1 && slen == 64);
+    EVP_MD_CTX_free(mctx);
+    return sig;
+}
+
+qsol::ShredProofSlice build_valid_shred(uint64_t slot, uint32_t leaf_idx, EVP_PKEY* leader, const qsol::Pubkey& leader_pk) {
+    constexpr uint32_t kLeaves = 64; // standard 32 data + 32 coding
+    std::vector<std::vector<uint8_t>> payloads(kLeaves);
+    std::vector<qsol::Hash20> level(kLeaves);
+    for (uint32_t i = 0; i < kLeaves; ++i) {
+        std::string s = "solana-shred-slot-" + std::to_string(slot) + "-idx-" + std::to_string(i);
+        payloads[i].assign(s.begin(), s.end());
+        level[i] = qsol::consensus::merkle_leaf_hash(payloads[i].data(), payloads[i].size());
+    }
+
+    qsol::Hash32 root32{};
+    std::vector<qsol::MerkleProofNode> branch;
+    uint32_t idx = leaf_idx;
+    while (level.size() > 1) {
+        uint32_t sib = (idx & 1u) ? (idx - 1u) : (idx + 1u);
+        branch.push_back({level[sib]});
+        std::vector<qsol::Hash20> next(level.size() / 2);
+        for (size_t i = 0; i < next.size(); ++i) {
+            auto h32 = qsol::consensus::merkle_node_hash32(level[i * 2], level[i * 2 + 1]);
+            if (next.size() == 1) root32 = h32;
+            std::memcpy(next[i].data(), h32.data(), 20);
+        }
+        level = std::move(next);
+        idx >>= 1u;
+    }
+
+    qsol::ShredProofSlice slice;
+    slice.slot = slot;
+    slice.fec_set_index = 0;
+    slice.shred_index = leaf_idx;
+    slice.num_leaves = kLeaves;
+    slice.payload = payloads[leaf_idx];
+    slice.merkle_branch = std::move(branch);
+    slice.expected_root = level[0];
+    slice.leader_pubkey = leader_pk;
+    slice.leader_signature = sign_ed25519(leader, root32.data(), 32);
+    return slice;
+}
+
+void test_encoding_and_config() {
+    qsol::Pubkey pk{};
+    for (size_t i = 0; i < 32; ++i) pk[i] = static_cast<uint8_t>(i + 1);
+    auto b58 = qsol::enc::pubkey_to_b58(pk);
+    auto rt = qsol::enc::b58_to_pubkey(b58);
+    CHECK(rt.has_value() && *rt == pk);
+
+    auto b64 = qsol::enc::to_base64(pk.data(), pk.size());
+    auto rb = qsol::enc::from_base64(b64);
+    CHECK(rb.has_value() && rb->size() == 32 && std::memcmp(rb->data(), pk.data(), 32) == 0);
+
+    std::string err;
+    auto cfg = qsol::parse_config_toml(R"TOML(
+[network]
+source = "relay"
+strict_offline = true
+[storage]
+path = "/var/lib/qsol/data"
+require_mountpoint = true
+max_disk_gb = 200
+[billing]
+mode = "none"
+[[indexes.spl_token_owners]]
+owner = "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2"
+[[programs]]
+id = "11111111111111111111111111111111"
+max_disk_gb = 150
+)TOML", &err);
+    CHECK(cfg.has_value());
+    CHECK(cfg->strict_offline);
+    CHECK(cfg->require_mountpoint);
+    CHECK(cfg->storage_path == "/var/lib/qsol/data");
+    CHECK(cfg->spl_token_owners.size() == 1);
+    CHECK(cfg->spl_token_owners[0].owner == "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    CHECK(cfg->programs.size() == 1);
+    g_passed++;
+}
+
+void test_consensus_merkle_and_bls() {
+    qsol::Pubkey leader_pk{};
+    EVP_PKEY* leader = nullptr;
+    make_ed25519_keypair(leader_pk, leader);
+
+    auto slice = build_valid_shred(100, 17, leader, leader_pk);
+    CHECK(qsol::consensus::verify_shred_slice(slice).ok);
+
+    // Flipped payload bit must fail.
+    auto bad_payload = slice;
+    bad_payload.payload[0] ^= 0x01;
+    CHECK(!qsol::consensus::verify_shred_slice(bad_payload).ok);
+
+    // Tampered Merkle branch node must fail.
+    auto bad_branch = slice;
+    bad_branch.merkle_branch[2].hash[0] ^= 0xFF;
+    CHECK(!qsol::consensus::verify_shred_slice(bad_branch).ok);
+
+    // Chained FEC root mismatch must fail (SIMD-0340).
+    qsol::Hash20 expected_prev{};
+    expected_prev[0] = 0xAA;
+    CHECK(!qsol::consensus::verify_shred_slice(slice, expected_prev).ok);
+    slice.has_prev_root = true;
+    slice.prev_fec_root = expected_prev;
+    CHECK(qsol::consensus::verify_shred_slice(slice, expected_prev).ok);
+
+    // Forged leader Ed25519 sig must fail.
+    auto bad_sig = slice;
+    bad_sig.leader_signature[0] ^= 0x80;
+    CHECK(!qsol::consensus::verify_shred_slice(bad_sig).ok);
+    EVP_PKEY_free(leader);
+
+    // Alpenglow BLS12-381 aggregate cert tests (5 validators, 20 stake each = 100 total).
+    std::vector<std::array<uint8_t, 32>> sks(5);
+    std::vector<qsol::consensus::ValidatorBlsEntry> vals(5);
+    for (size_t i = 0; i < 5; ++i) {
+        sks[i].fill(static_cast<uint8_t>(i + 11));
+        auto pk = qsol::consensus::bls_sk_to_pk_g1(sks[i]);
+        CHECK(pk.has_value());
+        vals[i].bls_pubkey = *pk;
+        vals[i].stake = 20;
+    }
+    qsol::consensus::EpochBlsRegistry reg;
+    reg.set_epoch(1064, vals);
+
+    qsol::Hash32 bid{};
+    bid[0] = 0x42;
+    auto final_msg = qsol::consensus::build_final_vote_message(500, 50093);
+    auto notar_msg = qsol::consensus::build_notar_vote_message(500, bid, 50093);
+    // Exact agave-votor-messages 4.5.1 VotePayloadToSign sizes & tags.
+    CHECK(final_msg.size() == 11 && final_msg[0] == 2u);
+    CHECK(notar_msg.size() == 43 && notar_msg[0] == 1u);
+
+    // Test JSON loader for EpochBlsRegistry.
+    json bls_doc = {{"epoch", 1064}, {"validators", json::array()}};
+    for (size_t i = 0; i < 5; ++i) {
+        bls_doc["validators"].push_back({
+            {"bls_pubkey_hex", qsol::enc::to_hex(vals[i].bls_pubkey.data(), 48)},
+            {"stake", 20},
+        });
+    }
+    qsol::consensus::EpochBlsRegistry reg_loaded;
+    std::string lerr;
+    CHECK(reg_loaded.load_from_json(bls_doc.dump(), &lerr));
+    CHECK(reg_loaded.epoch() == 1064 && reg_loaded.validator_count() == 5);
+
+    // 4/5 = 80% fast path (tag=1 Notar votes) -> PASS
+    std::vector<qsol::BlsSigG2> f_sigs;
+    for (size_t i = 0; i < 4; ++i) f_sigs.push_back(*qsol::consensus::bls_sign_g2(sks[i], notar_msg.data(), notar_msg.size()));
+    qsol::BlockFinalizationCert fast_cert;
+    fast_cert.slot = 500;
+    fast_cert.block_id = bid;
+    fast_cert.epoch = 1064;
+    fast_cert.shred_version = 50093;
+    fast_cert.fast_path = true;
+    fast_cert.final_sig = *qsol::consensus::bls_aggregate_g2(f_sigs);
+    fast_cert.final_bitmap = {0b00001111};
+    CHECK(reg.verify_finalization_cert(fast_cert).ok);
+    CHECK(reg_loaded.verify_finalization_cert(fast_cert).ok);
+
+    // Forged BLS signature -> FAIL
+    auto bad_cert = fast_cert;
+    bad_cert.final_sig[5] ^= 0x01;
+    CHECK(!reg.verify_finalization_cert(bad_cert).ok);
+
+    // 3/5 = 60% on fast path -> FAIL (< 80%)
+    std::vector<qsol::BlsSigG2> s_sigs, n_sigs;
+    for (size_t i = 0; i < 3; ++i) {
+        s_sigs.push_back(*qsol::consensus::bls_sign_g2(sks[i], final_msg.data(), final_msg.size()));
+        n_sigs.push_back(*qsol::consensus::bls_sign_g2(sks[i], notar_msg.data(), notar_msg.size()));
+    }
+    qsol::BlockFinalizationCert slow_cert;
+    slow_cert.slot = 500;
+    slow_cert.block_id = bid;
+    slow_cert.epoch = 1064;
+    slow_cert.shred_version = 50093;
+    slow_cert.fast_path = true;
+    slow_cert.final_sig = *qsol::consensus::bls_aggregate_g2(s_sigs);
+    slow_cert.final_bitmap = {0b00000111};
+    CHECK(!reg.verify_finalization_cert(slow_cert).ok);
+
+    // 2-round slow path (60% final + 60% notar) -> PASS
+    slow_cert.fast_path = false;
+    slow_cert.has_notar = true;
+    slow_cert.notar_sig = *qsol::consensus::bls_aggregate_g2(n_sigs);
+    slow_cert.notar_bitmap = {0b00000111};
+    CHECK(reg.verify_finalization_cert(slow_cert).ok);
+
+    // Missing notar on 2-round -> FAIL
+    slow_cert.has_notar = false;
+    CHECK(!reg.verify_finalization_cert(slow_cert).ok);
+
+    // SlotGapDetector catches relay censorship/drops.
+    qsol::consensus::SlotGapDetector gd;
+    CHECK(gd.observe(10).empty());
+    CHECK(gd.observe(11).empty());
+    auto gap = gd.observe(14);
+    CHECK(gap.size() == 2 && gap[0] == 12 && gap[1] == 13);
+    CHECK(gd.total_gaps() == 2);
+    g_passed++;
+}
+
+void test_store_disk_cap_and_spl_owner_index() {
+    auto tmp = fs::temp_directory_path() / "qsol_test_store";
+    fs::remove_all(tmp);
+
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    scfg.hot_ring_slots = 4;
+    scfg.max_disk_bytes = 256 * 1024; // tiny 256 KiB cap for eviction test
+    std::string err;
+    CHECK(store.open(scfg, &err));
+
+    // Insert SPL Token account owned by 29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2
+    auto target_owner = *qsol::enc::b58_to_pubkey("29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    qsol::Pubkey mint{};
+    mint[0] = 0x77;
+    qsol::AccountRecord tok;
+    tok.pubkey[0] = 0x01;
+    tok.owner = qsol::Store::spl_token_program_id();
+    tok.lamports = 2039280;
+    tok.slot = 10;
+    tok.provenance = qsol::Provenance::LocallyReplayed;
+    tok.data.assign(165, 0);
+    std::memcpy(tok.data.data(), mint.data(), 32);
+    std::memcpy(tok.data.data() + 32, target_owner.data(), 32);
+    CHECK(store.upsert_account(tok, true));
+
+    auto found = store.get_token_accounts_by_owner(target_owner, mint, qsol::Store::spl_token_program_id());
+    CHECK(found.size() == 1 && found[0].lamports == 2039280);
+
+    // Flood history & transactions past 256 KiB cap.
+    std::vector<uint8_t> big(4096, 0xAB);
+    for (uint64_t s = 1; s <= 150; ++s) {
+        qsol::TxRecord tx;
+        tx.signature[0] = static_cast<uint8_t>(s & 0xFF);
+        tx.signature[1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+        tx.slot = s;
+        tx.succeeded = true;
+        tx.raw_tx = big;
+        tx.logs_json = R"(["Program log: ok"])";
+        store.put_transaction(tx);
+
+        qsol::VerifiedEvent ev;
+        ev.slot = s;
+        ev.summary_json = "{\"slot\":" + std::to_string(s) + "}";
+        store.append_event(ev);
+    }
+    uint64_t before = store.current_disk_bytes();
+    uint64_t pruned = store.enforce_disk_budget();
+    uint64_t after = store.current_disk_bytes();
+    CHECK(before > scfg.max_disk_bytes);
+    CHECK(pruned > 0);
+    CHECK(after < before);
+    // Pinned live SPL token account MUST survive eviction!
+    CHECK(store.get_token_accounts_by_owner(target_owner).size() == 1);
+
+    // Verify from_slot works across SQLite spill & RAM hot ring.
+    auto recent = store.events_from_slot(148, 10);
+    CHECK(recent.size() == 3 && recent[0].slot == 148);
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
+void test_llm_gate_and_billing_seam_and_relay() {
+    // 1. Hard verification gate on LlmEngine (works even without GGUF loaded).
+    qsol::LlmEngine llm;
+    qsol::VerifiedEvent spam;
+    spam.verified_consensus = false;
+    std::string err;
+    CHECK(!llm.ingest_verified_event(spam, &err));
+    CHECK(llm.rejected_unverified_count() == 1);
+    CHECK(llm.ingested_verified_count() == 0);
+
+    // 2. AccessGate (x402 v2 HTTP 402 seam) + MeteringSink + JSON-RPC API.
+    auto tmp = fs::temp_directory_path() / "qsol_test_api";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    CHECK(store.open(scfg, &err));
+    qsol::consensus::EpochBlsRegistry bls;
+    qsol::RuntimeConfig rcfg;
+    qsol::Runtime runtime(store, bls, rcfg);
+    CHECK(runtime.init(&err));
+
+    qsol::ApiServer api({}, store, runtime);
+    auto meter = std::make_shared<qsol::RingMeteringSink>(64);
+    api.set_metering_sink(meter);
+
+    int status = 0;
+    std::vector<std::pair<std::string, std::string>> rh;
+    auto resp = api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":1,"method":"getHealth"})", {}, "127.0.0.1", status, rh);
+    CHECK(status == 200);
+    CHECK(resp.find("\"ok\"") != std::string::npos);
+    CHECK(meter->total_events() == 1);
+
+    // Swap in a mock Phase 6 x402 v2 AccessGate that returns HTTP 402 + PAYMENT-REQUIRED.
+    struct MockX402Gate : qsol::AccessGate {
+        qsol::AccessDecision authorize(const qsol::AccessRequest&) override {
+            qsol::AccessDecision d;
+            d.allowed = false;
+            d.http_status = 402;
+            d.challenge_headers = {{qsol::kHeaderPaymentRequired, "eyJ2ZXJzaW9uIjoyfQ=="}};
+            d.challenge_body = R"({"error":"payment required"})";
+            return d;
+        }
+    };
+    api.set_access_gate(std::make_shared<MockX402Gate>());
+    rh.clear();
+    resp = api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":2,"method":"getSlot"})", {}, "127.0.0.1", status, rh);
+    CHECK(status == 402);
+    CHECK(!rh.empty() && rh[0].first == qsol::kHeaderPaymentRequired);
+
+    // 3. Rust SVM C ABI sanity check.
+    CHECK(std::string(qsol_svm_version()).find("agave-4.5.1") != std::string::npos);
+    const char* idl = R"({"instructions":[{"name":"ping","args":[{"name":"amount","type":"u64"}]}]})";
+    // Compute Anchor discriminator for "global:ping" via OpenSSL SHA-256.
+    const std::string tag = "global:ping";
+    auto h = qsol::consensus::sha256(reinterpret_cast<const uint8_t*>(tag.data()), tag.size());
+    std::vector<uint8_t> ix(16, 0);
+    std::memcpy(ix.data(), h.data(), 8);
+    uint64_t amount = 123456789ULL;
+    std::memcpy(ix.data() + 8, &amount, 8);
+    char* derr = nullptr;
+    char* dec = qsol_svm_decode_ix_json(idl, ix.data(), ix.size(), &derr);
+    CHECK(dec != nullptr);
+    auto dj = json::parse(dec);
+    CHECK(dj["name"] == "ping" && dj["args"]["amount"] == 123456789ULL);
+    qsol_svm_free_str(dec);
+    qsol_svm_free_str(derr);
+
+    // 4. Loopback qsol-relay <-> RelayClientSource proof slice + dirty alert framing.
+    qsol::RelayOptions ropts;
+    ropts.listen_addr = "127.0.0.1:0";
+    qsol::RelayServer relay(ropts);
+    CHECK(relay.start(&err));
+
+    qsol::RelayClientSource::Options copts;
+    copts.url = "tcp://127.0.0.1:" + std::to_string(relay.bound_port());
+    copts.program_ids = {"11111111111111111111111111111111"};
+    copts.watched_accounts = {"29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2"};
+    qsol::RelayClientSource client(copts);
+
+    std::atomic<int> got_tx{0}, got_dirty{0};
+    std::thread ct([&]() {
+        client.run(
+            [&](const qsol::FinalizedTxBundle&) { got_tx++; client.stop(); },
+            [&](const qsol::DirtyWriteAlert&) { got_dirty++; }
+        );
+    });
+    for (int i = 0; i < 50 && relay.client_count() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(relay.client_count() == 1);
+
+    // Unrelated tx touching watched account -> should send DirtyWriteAlert.
+    qsol::FinalizedTxBundle b;
+    b.slot = 42;
+    qsol::Signature64 sig{};
+    relay.broadcast_bundle(b, {"OtherProg111111111111111111111111111111111"},
+                           {"29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2"}, sig);
+    // Matching tx -> should send tx_slice.
+    relay.broadcast_bundle(b, {"11111111111111111111111111111111"}, {}, sig);
+    ct.join();
+    relay.stop();
+    CHECK(got_dirty == 1 && got_tx == 1);
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
+void test_dirty_refresh_and_strict_offline() {
+    auto tmp = fs::temp_directory_path() / "qsol_test_dirty";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    std::string err;
+    CHECK(store.open(scfg, &err));
+
+    qsol::Pubkey ext_oracle{};
+    ext_oracle[0] = 0x55;
+    qsol::AccountRecord seeded;
+    seeded.pubkey = ext_oracle;
+    seeded.owner[0] = 0x09;
+    seeded.lamports = 1000;
+    seeded.slot = 10;
+    seeded.provenance = qsol::Provenance::RpcSeeded;
+    CHECK(store.upsert_account(seeded, true));
+
+    qsol::consensus::EpochBlsRegistry bls;
+    qsol::RuntimeConfig rcfg_offline;
+    rcfg_offline.strict_offline = true;
+    rcfg_offline.external_accounts = {ext_oracle};
+    qsol::Runtime rt_off(store, bls, rcfg_offline);
+    CHECK(rt_off.init(&err));
+    int rpc_calls = 0;
+    rt_off.set_rpc_refresh_fn([&](const std::vector<qsol::Pubkey>& pks) {
+        rpc_calls++;
+        std::vector<qsol::AccountRecord> out;
+        for (const auto& pk : pks) {
+            qsol::AccountRecord r = seeded;
+            r.pubkey = pk;
+            r.lamports = 2222;
+            r.slot = 11;
+            out.push_back(r);
+        }
+        return out;
+    });
+
+    qsol::DirtyWriteAlert alert;
+    alert.slot = 11;
+    alert.dirty_pubkeys = {ext_oracle};
+    rt_off.handle_dirty_alert(alert);
+    CHECK(store.is_dirty(ext_oracle));
+    // Under --strict-offline, flush_dirty_refreshes MUST make zero RPC calls.
+    CHECK(rt_off.flush_dirty_refreshes() == 0);
+    CHECK(rpc_calls == 0);
+    CHECK(store.is_dirty(ext_oracle));
+
+    // With offline disabled, batched refresh clears dirty flag & sets ExternalRefreshed provenance.
+    qsol::RuntimeConfig rcfg_online;
+    rcfg_online.strict_offline = false;
+    rcfg_online.external_accounts = {ext_oracle};
+    qsol::Runtime rt_on(store, bls, rcfg_online);
+    CHECK(rt_on.init(&err));
+    rt_on.set_rpc_refresh_fn([&](const std::vector<qsol::Pubkey>& pks) {
+        rpc_calls++;
+        std::vector<qsol::AccountRecord> out;
+        for (const auto& pk : pks) {
+            qsol::AccountRecord r = seeded;
+            r.pubkey = pk;
+            r.lamports = 2222;
+            r.slot = 11;
+            out.push_back(r);
+        }
+        return out;
+    });
+    CHECK(rt_on.flush_dirty_refreshes() == 1);
+    CHECK(rpc_calls == 1);
+    CHECK(!store.is_dirty(ext_oracle));
+    auto refreshed = store.get_account(ext_oracle);
+    CHECK(refreshed.has_value() && refreshed->lamports == 2222);
+    CHECK(refreshed->provenance == qsol::Provenance::ExternalRefreshed);
+
+    // Verify mountpoint guard fails loudly when checking root path.
+    CHECK(!qsol::check_dedicated_mountpoint("/", &err));
+
+    // Verify Agave 4.5.1 shred parser via C ABI + TurbineIngest loopback stats.
+    std::vector<uint8_t> shred(1203, 0);
+    shred[64] = 0x96; // ShredVariant::MerkleData
+    uint64_t slot = 460000123ULL;
+    uint32_t idx = 7U;
+    uint16_t ver = 50092U;
+    uint16_t parent_off = 1U;
+    uint16_t sz = 100U;
+    std::memcpy(shred.data() + 65, &slot, 8);
+    std::memcpy(shred.data() + 73, &idx, 4);
+    std::memcpy(shred.data() + 77, &ver, 2);
+    std::memcpy(shred.data() + 83, &parent_off, 2);
+    shred[85] = 0xC0; // data_complete | last_in_slot
+    std::memcpy(shred.data() + 86, &sz, 2);
+
+    qsol::TurbineIngest::Options topts;
+    topts.udp_port = 0;
+    qsol::TurbineIngest ingest(topts);
+    CHECK(ingest.process_raw_shred(shred.data(), shred.size()));
+    auto ts = ingest.stats();
+    CHECK(ts.udp_packets_rx == 1 && ts.shreds_parsed == 1 && ts.shreds_rejected == 0);
+
+    // Verify chunked HTTP/1.1 body decoder (RPC fallback reliability).
+    std::string decoded_chunked;
+    CHECK(qsol::http::decode_chunked_body("b;ext=1\r\n{\"ok\":true,\r\n9\r\n\"slot\":9}\r\n0\r\n\r\n", decoded_chunked));
+    CHECK(decoded_chunked == "{\"ok\":true,\"slot\":9}");
+
+    // Verify getTokenAccountsByOwner jsonParsed + getProgramAccounts withContext.
+    auto tok_owner = *qsol::enc::b58_to_pubkey("29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    qsol::AccountRecord tok;
+    tok.pubkey[0] = 0xAA;
+    tok.owner = qsol::Store::spl_token_program_id();
+    tok.lamports = 2039280;
+    tok.slot = 77;
+    tok.data.assign(165, 0);
+    std::memcpy(tok.data.data() + 32, tok_owner.data(), 32);
+    uint64_t tok_amt = 42000000ULL;
+    std::memcpy(tok.data.data() + 64, &tok_amt, 8);
+    tok.data[108] = 1; // initialized
+    CHECK(store.upsert_account(tok, false));
+
+    qsol::consensus::EpochBlsRegistry bls2;
+    qsol::Runtime rt2(store, bls2, {});
+    CHECK(rt2.init(&err));
+    qsol::ApiServer api2({}, store, rt2);
+    int st_code = 0;
+    std::vector<std::pair<std::string, std::string>> rh2;
+    std::string jp_req = json{
+        {"jsonrpc", "2.0"}, {"id", 9}, {"method", "getTokenAccountsByOwner"},
+        {"params", json::array({
+            "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2",
+            {{"programId", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"}},
+            {{"encoding", "jsonParsed"}},
+        })},
+    }.dump();
+    auto jp_resp = json::parse(api2.handle_rpc_json(jp_req, {}, "127.0.0.1", st_code, rh2));
+    CHECK(st_code == 200);
+    CHECK(jp_resp["result"]["value"][0]["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"] == "42000000");
+    CHECK(jp_resp["result"]["value"][0]["account"]["data"]["parsed"]["info"]["state"] == "initialized");
+
+    std::string gpa_req = json{
+        {"jsonrpc", "2.0"}, {"id", 10}, {"method", "getProgramAccounts"},
+        {"params", json::array({"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", {{"withContext", true}}})},
+    }.dump();
+    auto gpa_resp = json::parse(api2.handle_rpc_json(gpa_req, {}, "127.0.0.1", st_code, rh2));
+    CHECK(st_code == 200 && gpa_resp["result"].contains("context") && gpa_resp["result"]["value"].size() == 1);
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
+} // namespace
+
+int main() {
+    test_encoding_and_config();
+    test_consensus_merkle_and_bls();
+    test_store_disk_cap_and_spl_owner_index();
+    test_llm_gate_and_billing_seam_and_relay();
+    test_dirty_refresh_and_strict_offline();
+    std::cout << "ALL " << g_passed << " QwenSOL test suites PASSED\n";
+    return 0;
+}

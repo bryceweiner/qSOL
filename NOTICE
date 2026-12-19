@@ -1,0 +1,16 @@
+QwenSOL
+Copyright 2026 Bryce Weiner
+
+This product includes or links against the following third-party components:
+
+- nlohmann/json 3.12.0 (vendored at third_party/nlohmann/json.hpp)
+  https://github.com/nlohmann/json — MIT License
+- blst (fetched via scripts/bootstrap.sh at f470aede9ae833d20d7e32ef65290b1c6baa42e8)
+  https://github.com/supranational/blst — Apache License 2.0
+- llama.cpp (fetched via scripts/bootstrap.sh at 8f3abefc738d5bd2a69160ec861281716094ece5)
+  https://github.com/ggml-org/llama.cpp — MIT License
+  Local patch: third_party/patches/llama-cpp-moshi-kv-cache.patch
+- Agave / Solana crates (crates/qsol-svm/Cargo.toml, Agave 4.5.1)
+  https://github.com/anza-xyz/agave — Apache License 2.0
+- Qwen3.5-0.8B model weights (downloaded separately, not included in this repository)
+  Apache License 2.0
