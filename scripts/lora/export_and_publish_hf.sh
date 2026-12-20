@@ -18,6 +18,7 @@ LLAMA_CPP=""
 QUANT_BIN=""
 OUT_DIR="./out/release"
 HF_REPO=""
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -42,7 +43,7 @@ Q4="${OUT_DIR}/Qwen3.5-0.8B-QwenSOL-Q4_K_M.gguf"
 IQ4="${OUT_DIR}/Qwen3.5-0.8B-QwenSOL-IQ4_XS.gguf"
 
 echo "Converting merged FP16 checkpoint to GGUF (handles Qwen3.5 V-head reorder cleanly)..."
-python3 "${LLAMA_CPP}/convert_hf_to_gguf.py" "${MERGED}" --outfile "${F16}" --outtype f16
+"${PYTHON_BIN}" "${LLAMA_CPP}/convert_hf_to_gguf.py" "${MERGED}" --outfile "${F16}" --outtype f16
 
 if [[ -n "${QUANT_BIN}" && -x "${QUANT_BIN}" ]]; then
   "${QUANT_BIN}" "${F16}" "${Q4}" Q4_K_M

@@ -1,17 +1,18 @@
 {
   "schema_version": "1.2.0",
+  "tool_format": "signature",
   "total_tools": 48,
   "tools_missing_in_train": [],
   "train_examples": 7900,
   "eval_holdout_examples": 935,
-  "train_avg_chars_rendered": 17138,
-  "train_avg_approx_tokens": 4897,
-  "train_max_approx_tokens": 8988,
-  "train_pct_under_4096_tokens": 63.5,
-  "eval_avg_chars_rendered": 17708,
-  "eval_avg_approx_tokens": 5059,
-  "eval_pct_under_4096_tokens": 60.5,
-  "train_approx_total_tokens": 38683057,
+  "train_avg_chars_rendered": 5112,
+  "train_avg_approx_tokens": 1460,
+  "train_max_approx_tokens": 2607,
+  "train_pct_under_4096_tokens": 100.0,
+  "eval_avg_chars_rendered": 5211,
+  "eval_avg_approx_tokens": 1489,
+  "eval_pct_under_4096_tokens": 100.0,
+  "train_approx_total_tokens": 11537593,
   "train_tool_call_counts": {
     "check_xstock_corporate_actions": 200,
     "decode_instruction": 250,
@@ -123,16 +124,16 @@
   "schema_validation_errors": 0,
   "files": {
     "dataset_stats.json": {
-      "bytes": 3948,
-      "sha256_12": "008ca9d3a10d"
+      "bytes": 4478,
+      "sha256_12": "eac034b62f48"
     },
     "eval_holdout_messages.jsonl": {
       "bytes": 15790912,
       "sha256_12": "2060e2486001"
     },
     "eval_holdout_qwen35.jsonl": {
-      "bytes": 18476931,
-      "sha256_12": "1832139288b1"
+      "bytes": 5062437,
+      "sha256_12": "6e6ce1c92d07"
     },
     "qsol_tool_call_json.gbnf": {
       "bytes": 2011,
@@ -147,8 +148,8 @@
       "sha256_12": "a75839e9eaca"
     },
     "train_qwen35.jsonl": {
-      "bytes": 151026917,
-      "sha256_12": "c56e569a76f8"
+      "bytes": 41997318,
+      "sha256_12": "070ba54d244c"
     }
   }
 }

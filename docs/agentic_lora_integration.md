@@ -94,10 +94,16 @@ Response JSON:
 { "accepted_by_policy": true, "status": "queued_external_signer", "reason": null, "signature": null }
 ```
 
-### D. Triggered DeltaNet Pipelines (`src/llm/llm_engine.cpp`)
+### D. Triggered DeltaNet Pipelines & Required Prefill Fixes (`src/llm/llm_engine.cpp`)
+- **REQUIRED FIX (caught during live GGUF eval):** `generate_internal()` and `ingest_verified_event()` currently pass all prompt tokens in a single `llama_batch_get_one(toks.data(), toks.size())` call, which returns `"prefill llama_decode failed"` (and aborts on > 2,048 tokens) whenever `toks.size() > cparams.n_batch` (512). **Chunk prompt decoding in slices of `cparams.n_batch` (512)** so 1,500–3,500 token signature tool prompts run cleanly!
+- **Chat template note:** `api_server.cpp`'s `/v1/chat/completions` prepends `"role: "`, which mismatches Qwen3.5's `<|im_start|>...<|im_end|>` template. Keep `/v1/agent/query` rendering the exact compact signature prompt (`# Tools (* = required)\n<tools>\n...`) with `<|im_start|>...<|im_end|>` and lowercase JSON booleans (`true`/`false`).
 - Add `classify_stream_event(trigger_prompt, gbnf_grammar)` that snapshots → runs classification **without** calling `llama_memory_clear` → restores state, so one-off user prompts stay isolated while configured `[[pipelines]]` actually read the rolling DeltaNet stream!
 
 ### E. Dataset Enrichment & Training Run
-1. Capture real anonymized `qsol_svm` simulation traces + live decoded events during EVO-X3 soak and blend into `train_qwen35.jsonl`.
-2. Run `train_qsol_lora.py --rank 16 --merge-fp16 ...` (check `eval_qsol_lora.py` gates: ≥95% tool exact-match, ≥95% schema valid, 100% refusal).
-3. Run `export_and_publish_hf.sh` → inspect SHA-256 sums → upload PEFT LoRA + merged `IQ4_XS` / `Q4_K_M` GGUFs + `HF_MODEL_CARD.md` to HuggingFace.
+- **v0.1 alpha baseline complete (local `scripts/lora/out/`, gitignored):**
+  - 312 stratified examples (`48/48` tools), `r=16, alpha=32`, M4 Max MPS `bfloat16`: holdout loss **`0.7033` → `0.1041`**, train loss **`0.7262` → `0.0336`**.
+  - 52-example unconstrained holdout eval (`eval_report_fp16_52.json`): **81.25% exact tool match**, **89.58% schema-valid**, **100% policy refusal (`2/2`)**, **0% out-of-scope refusal (`0/2` — ~3 examples/subtype in 312-row slice)** → `gates_passed: false` (honest v0.1 alpha, NOT v1.0 release yet!).
+  - PEFT LoRA: `scripts/lora/out/qsol-lora-r16/` (`adapter_model.safetensors`, `39 MB`)
+  - Merged FP16: `scripts/lora/out/qsol-merged-fp16/`
+  - GGUFs (`scripts/lora/out/release/`): `IQ4_XS` (`465 MB`, sha256 `3829540e44f2...`, **verified loading on Metal inside `qsol`!**), `Q4_K_M` (`489 MB`, sha256 `ff7fbabae36f...`), `f16` (`1.4 GB`, sha256 `73eb8d53ef74...`).
+- **v1.0 release training (post-integration):** oversample `out_of_scope_refusal` (especially `disabled_profile`), train the full `7,900`-example split (plus real anonymized `qsol_svm` traces from EVO-X3 soak) on CUDA/ROCm w/ `flash-linear-attention` (or add periodic `torch.mps.empty_cache()` on MPS), and re-run `eval_qsol_lora.py` across all 935 holdout rows inside `qsol` after adding 512-token chunked prefill.

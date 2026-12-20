@@ -1184,9 +1184,93 @@ def validate_record(rec: dict[str, Any], validators: dict[str, Draft202012Valida
         assert "BEGIN PRIVATE KEY" not in content and "seed phrase:" not in content.lower()
 
 
+
+def tool_to_signature_line(fn: dict[str, Any]) -> str:
+    params = fn.get("parameters", {})
+    props = params.get("properties", {})
+    req = set(params.get("required", []))
+    parts = []
+    for k, v in props.items():
+        if "enum" in v:
+            t = "|".join(str(x) for x in v["enum"])
+        elif v.get("type") == "string":
+            pat = v.get("pattern", "")
+            if "{32,44}" in pat:
+                t = "pk"
+            elif "{64,90}" in pat:
+                t = "sig"
+            elif pat.startswith("^txh_"):
+                t = "txh"
+            elif pat == "^[1-9][0-9]*$" or pat == "^[0-9]+$":
+                t = "u64"
+            else:
+                t = "str"
+        elif v.get("type") == "integer":
+            t = "int"
+        elif v.get("type") == "number":
+            t = "num"
+        elif v.get("type") == "boolean":
+            t = "bool"
+        else:
+            t = "any"
+        star = "*" if k in req else ""
+        parts.append(f"{k}:{t}{star}")
+    return f"{fn['name']}({', '.join(parts)})"
+
+
+def render_signature_prompt(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:
+    sig_block = "\n".join(tool_to_signature_line(t["function"]) for t in tools)
+    sys_content = (
+        "# Tools (* = required)\n<tools>\n" + sig_block + "\n</tools>\n"
+        "Call tools ONLY with:\n<tool_call>\n<function=NAME>\n<parameter=ARG>\nVAL\n</parameter>\n</function>\n</tool_call>\n\n"
+        + messages[0]["content"]
+    )
+    out = f"<|im_start|>system\n{sys_content}<|im_end|>\n"
+    i = 1
+    while i < len(messages):
+        m = messages[i]
+        role = m["role"]
+        if role == "user":
+            out += f"<|im_start|>user\n{m['content']}<|im_end|>\n"
+            i += 1
+        elif role == "assistant":
+            out += "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            c = (m.get("content") or "").strip()
+            if c:
+                out += c
+            tcs = m.get("tool_calls") or []
+            for j, tc in enumerate(tcs):
+                fn = tc["function"]
+                if j == 0 and c:
+                    out += "\n\n"
+                elif j > 0:
+                    out += "\n"
+                out += f"<tool_call>\n<function={fn['name']}>\n"
+                for ak, av in fn.get("arguments", {}).items():
+                    if isinstance(av, bool):
+                        sv = "true" if av else "false"
+                    elif isinstance(av, (dict, list)):
+                        sv = json.dumps(av)
+                    else:
+                        sv = str(av)
+                    out += f"<parameter={ak}>\n{sv}\n</parameter>\n"
+                out += "</function>\n</tool_call>"
+            out += "<|im_end|>\n"
+            i += 1
+        elif role == "tool":
+            out += "<|im_start|>user"
+            while i < len(messages) and messages[i]["role"] == "tool":
+                out += f"\n<tool_response>\n{messages[i]['content']}\n</tool_response>"
+                i += 1
+            out += "<|im_end|>\n"
+        else:
+            i += 1
+    return out
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scale", type=float, default=1.0, help="Multiply train/eval category counts (e.g. 0.25 for fast iteration)")
+    ap.add_argument("--tool-format", choices=["signature", "json"], default="signature", help="Prompt tool declaration format (signature cuts real BPE tokens ~8x)")
     args = ap.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1344,12 +1428,15 @@ def main() -> None:
             for r in recs:
                 scoped_tools = tools_by_profile[r["tools_profile"]]
                 fm.write(json.dumps({"category": r["category"], "tools_profile": r["tools_profile"], "tools": scoped_tools, "messages": r["messages"]}) + "\n")
-                rendered = template.render(
-                    messages=r["messages"],
-                    tools=scoped_tools,
-                    add_generation_prompt=False,
-                    enable_thinking=False,
-                )
+                if args.tool_format == "signature":
+                    rendered = render_signature_prompt(r["messages"], scoped_tools)
+                else:
+                    rendered = template.render(
+                        messages=r["messages"],
+                        tools=scoped_tools,
+                        add_generation_prompt=False,
+                        enable_thinking=False,
+                    )
                 n_ch = len(rendered)
                 total_chars += n_ch
                 if n_ch > max_chars:
@@ -1367,6 +1454,7 @@ def main() -> None:
 
     stats = {
         "schema_version": schema_doc["schema_version"],
+        "tool_format": args.tool_format,
         "total_tools": len(tools),
         "tools_missing_in_train": missing_tools,
         "train_examples": len(train_recs),
