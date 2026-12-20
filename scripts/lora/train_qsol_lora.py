@@ -112,12 +112,22 @@ def stratified_sample(rows: list[dict[str, Any]], max_n: int, seed: int) -> list
     cats = sorted(by_cat.keys())
     for c in cats:
         rng.shuffle(by_cat[c])
-    per_cat = max(1, max_n // len(cats))
+    # Boost critical categories that underperformed in v0.1 alpha or are newly added.
+    boost_cats = {
+        "out_of_scope_refusal",
+        "natural_disabled_program_refusal",
+        "add_program_flow",
+        "cross_dex_compare",
+        "pumpswap_swap_chain",
+        "prompt_injection_defense",
+    }
+    base_per_cat = max(1, max_n // (len(cats) + len(boost_cats)))
     selected: list[dict[str, Any]] = []
     leftover: list[dict[str, Any]] = []
     for c in cats:
-        selected.extend(by_cat[c][:per_cat])
-        leftover.extend(by_cat[c][per_cat:])
+        take = base_per_cat * 2 if c in boost_cats else base_per_cat
+        selected.extend(by_cat[c][:take])
+        leftover.extend(by_cat[c][take:])
     rng.shuffle(leftover)
     if len(selected) < max_n:
         selected.extend(leftover[: max_n - len(selected)])
@@ -309,6 +319,8 @@ def main() -> None:
                 torch.nn.utils.clip_grad_norm_(trainable, 1.0)
                 optimizer.step()
                 optimizer.zero_grad()
+                if device == "mps":
+                    torch.mps.empty_cache()
                 opt_step += 1
 
                 if opt_step == 1 or opt_step % args.log_every == 0 or opt_step == total_opt_steps:
