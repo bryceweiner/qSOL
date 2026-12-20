@@ -112,14 +112,15 @@ def stratified_sample(rows: list[dict[str, Any]], max_n: int, seed: int) -> list
     cats = sorted(by_cat.keys())
     for c in cats:
         rng.shuffle(by_cat[c])
-    # Boost critical categories that underperformed in v0.1 alpha or are newly added.
+    # Keep sampling balanced across all 55+ categories; slightly boost cross-platform & v1.7 tools
+    # without over-weighting get_storage_budget (fixed v1.4 spillover onto cross_dex_compare).
     boost_cats = {
         "out_of_scope_refusal",
-        "natural_disabled_program_refusal",
-        "add_program_flow",
         "cross_dex_compare",
         "pumpswap_swap_chain",
-        "prompt_injection_defense",
+        "v17_atomic_flash_loan_chain",
+        "chain_wallet_plus_defi_chain",
+        "chain_wallet_transfer_by_name",
     }
     base_per_cat = max(1, max_n // (len(cats) + len(boost_cats)))
     selected: list[dict[str, Any]] = []
@@ -336,6 +337,10 @@ def main() -> None:
                     history.append({"step": opt_step, "loss": round(avg_l, 4), "lr": cur_lr, "elapsed_s": round(elapsed, 1)})
                     running_loss = 0.0
                     micro_idx = 0
+                if opt_step == total_opt_steps // 2:
+                    ckpt = out_dir / f"checkpoint-step-{opt_step}"
+                    model.save_pretrained(str(ckpt))
+                    print(f"Saved midpoint checkpoint to {ckpt}", flush=True)
 
     final_eval = run_eval()
     total_elapsed = time.perf_counter() - t_start
