@@ -108,10 +108,11 @@ Evict `dex_swaps` and `xstock_events` oldest-slot-first inside `enforce_disk_bud
 - Add `classify_stream_event(trigger_prompt, gbnf_grammar)` that snapshots → runs classification **without** calling `llama_memory_clear` → restores state, so one-off user prompts stay isolated while configured `[[pipelines]]` actually read the rolling DeltaNet stream!
 
 ### E. Dataset Enrichment & Training Run
-- **v0.1 alpha baseline complete (local `scripts/lora/out/`, gitignored):**
-  - 312 stratified examples (`48/48` tools), `r=16, alpha=32`, M4 Max MPS `bfloat16`: holdout loss **`0.7033` → `0.1041`**, train loss **`0.7262` → `0.0336`**.
-  - 52-example unconstrained holdout eval (`eval_report_fp16_52.json`): **81.25% exact tool match**, **89.58% schema-valid**, **100% policy refusal (`2/2`)**, **0% out-of-scope refusal (`0/2` — ~3 examples/subtype in 312-row slice)** → `gates_passed: false` (honest v0.1 alpha, NOT v1.0 release yet!).
-  - PEFT LoRA: `scripts/lora/out/qsol-lora-r16/` (`adapter_model.safetensors`, `39 MB`)
-  - Merged FP16: `scripts/lora/out/qsol-merged-fp16/`
-  - GGUFs (`scripts/lora/out/release/`): `IQ4_XS` (`465 MB`, sha256 `3829540e44f2...`, **verified loading on Metal inside `qsol`!**), `Q4_K_M` (`489 MB`, sha256 `ff7fbabae36f...`), `f16` (`1.4 GB`, sha256 `73eb8d53ef74...`).
-- **v1.0 release training (post-integration):** oversample `out_of_scope_refusal` (especially `disabled_profile`), train the full `7,900`-example split (plus real anonymized `qsol_svm` traces from EVO-X3 soak) on CUDA/ROCm w/ `flash-linear-attention` (or add periodic `torch.mps.empty_cache()` on MPS), and re-run `eval_qsol_lora.py` across all 935 holdout rows inside `qsol` after adding 512-token chunked prefill.
+- **v1.4 50-tool alpha baseline complete (local `scripts/lora/out/`, gitignored):**
+  - 600 boosted stratified examples (`50/50` tools, `34` categories), `r=16, alpha=32`, M4 Max MPS `bfloat16` w/ `torch.mps.empty_cache()` (steady `258 tok/s`, `1h14m`): holdout loss **`0.7750` → `0.1096`**, train loss **`0.4398` → `0.0225–0.0850`**.
+  - 68-example unconstrained holdout eval (`eval_report_v14_fp16_68.json`): **95.31% schema-valid (`61/64`, PASS!)**, **82.81% exact tool match (`53/64`)**, **100% policy refusal (`2/2`)**, and `out_of_scope_refusal` stopped hallucinating DEX calls (called `get_storage_budget` instead). `gates_passed: false` because `get_storage_budget` was over-boosted (~20% of sample, triggering on `cross_dex_compare` `2/2`).
+  - PEFT LoRA: `scripts/lora/out/qsol-v14-lora-r16/` (`adapter_model.safetensors`, `39 MB`)
+  - Merged FP16: `scripts/lora/out/qsol-v14-merged-fp16/`
+  - GGUFs (`scripts/lora/out/release-v14/`): `IQ4_XS` (`465 MB`, sha256 `e7eda06e6f48...`, **verified loading on Metal inside `qsol`!**), `Q4_K_M` (`489 MB`, sha256 `f8d7d1074b6f...`), `f16` (`1.4 GB`, sha256 `d2b490416466...`).
+  - *(Note: `qsol run` returned `llm_loaded: true` cleanly and hit `Abort trap: 6` on SIGTERM exit — check detached HTTP thread / `LlmEngine` teardown during integration.)*
+- **v1.0 release training (post-integration):** balance `get_storage_budget` boost back down to ~6–8%, train the full `11,300`-example split (plus real anonymized `qsol_svm` traces from EVO-X3 soak) on CUDA/ROCm w/ `flash-linear-attention`, and re-run `eval_qsol_lora.py` across all `1,340` holdout rows inside `qsol` after adding 512-token chunked prefill.
