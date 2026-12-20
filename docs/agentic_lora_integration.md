@@ -84,15 +84,23 @@ Evict `dex_swaps` and `xstock_events` oldest-slot-first inside `enforce_disk_bud
   2. `qsol mcp` (stdio / HTTP MCP server for external agents & trading bots).
 - Deterministic tx drafts stored in an in-memory TTL map keyed by opaque `txh_<16 hex>` handles (never raw keys, never signed inside `qsol`).
 
-### C. External Signer Policy Gate Unix Socket (`unix:///run/qsol/signer.sock`)
-Request JSON from `request_sign_and_send`:
-```json
-{ "tx_handle": "txh_...", "unsigned_tx_b64": "...", "program_ids": ["..."], "max_sol_spend": 1.0, "slippage_bps": 100, "sim_ok": true, "user_confirmed": true, "summary": "..." }
-```
-Response JSON:
-```json
-{ "accepted_by_policy": true, "status": "queued_external_signer", "reason": null, "signature": null }
-```
+### C. External Signer & Dynamic Program-Addition Policy Gates
+1. **External Signer Unix Socket (`unix:///run/qsol/signer.sock`)**
+   Request JSON from `request_sign_and_send`:
+   ```json
+   { "tx_handle": "txh_...", "unsigned_tx_b64": "...", "program_ids": ["..."], "max_sol_spend": 1.0, "slippage_bps": 100, "sim_ok": true, "user_confirmed": true, "summary": "..." }
+   ```
+   Response JSON:
+   ```json
+   { "accepted_by_policy": true, "status": "queued_external_signer", "reason": null, "signature": null }
+   ```
+2. **Dynamic Program-Addition Control Gate (`get_storage_budget` + `request_add_program`)**
+   - `get_storage_budget()` inspects real NVMe free space (`statvfs`) minus currently allocated `[[programs]] max_disk_gb` so the LLM can quote exact available GB when asking the user *"how many GB should I retain?"*.
+   - `request_add_program(program_id, alias, max_disk_gb, fetch_idl, user_confirmed)` enforces:
+     - `user_confirmed == true` and explicit `max_disk_gb` within free disk headroom (never guesses a budget).
+     - Verifies `program_id` is valid base58 and executable on-chain (when online).
+     - **Read/index/decode only by default** — never auto-adds `program_id` to `signer_policy.allow_programs`.
+     - Atomically rewrites `qsol.toml` (keeping `qsol.toml.bak`), attempts `anchor:idl` PDA fetch when `fetch_idl == true`, and hot-reloads `Runtime` program filters + `Store` per-program disk quota without restarting or hand-editing `.env`/TOML.
 
 ### D. Triggered DeltaNet Pipelines & Required Prefill Fixes (`src/llm/llm_engine.cpp`)
 - **REQUIRED FIX (caught during live GGUF eval):** `generate_internal()` and `ingest_verified_event()` currently pass all prompt tokens in a single `llama_batch_get_one(toks.data(), toks.size())` call, which returns `"prefill llama_decode failed"` (and aborts on > 2,048 tokens) whenever `toks.size() > cparams.n_batch` (512). **Chunk prompt decoding in slices of `cparams.n_batch` (512)** so 1,500–3,500 token signature tool prompts run cleanly!

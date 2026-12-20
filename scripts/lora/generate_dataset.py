@@ -1090,6 +1090,87 @@ def gen_example(category: str, rng: random.Random, ent: dict[str, list[str]], is
                 )},
             ]
 
+    elif category == "add_program_flow":
+        mode = rng.choice(["confirm_and_add", "missing_gb_ask", "over_budget_reject"])
+        pname, ppid, alias = rng.choice(EXTERNAL_UNCONFIGURED_PROGRAMS)
+        free_gb = rng.choice([85, 140, 210, 235])
+        alloc_gb = rng.choice([10, 15, 25, 40])
+        if mode == "confirm_and_add":
+            q1 = pick(
+                [f"Check {pname} ({ppid}) state for {wallet}."],
+                [f"Look up {pname} ({ppid}) data owned by {wallet}."],
+            )
+            q2 = pick(
+                [f"Add it then — give it {alloc_gb} GB.", f"Go ahead and add {alias} with {alloc_gb} GB of storage."],
+                [f"Enable {pname} with a {alloc_gb} GB retention cap."],
+            )
+            msgs += [
+                {"role": "user", "content": q1},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("get_storage_budget", {}, "c1")]},
+                {"role": "tool", "name": "get_storage_budget", "content": json.dumps({
+                    "max_disk_gb": 250, "allocated_gb": 250 - free_gb, "free_disk_gb": free_gb
+                })},
+                {"role": "assistant", "content": (
+                    f"I can't answer that because {pname} (`{ppid}`) is not in this node's retained `[[programs]]` list. "
+                    f"Want me to add it for live retention (read/index/decode)? If so, how many GB should I store for it? "
+                    f"You currently have {free_gb} GB free within your disk budget."
+                )},
+                {"role": "user", "content": q2},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("request_add_program", {
+                        "program_id": ppid, "alias": alias, "max_disk_gb": alloc_gb,
+                        "fetch_idl": True, "user_confirmed": True,
+                    }, "c2")
+                ]},
+                {"role": "tool", "name": "request_add_program", "content": json.dumps({
+                    "accepted": True, "program_id": ppid, "alias": alias, "max_disk_gb": alloc_gb,
+                    "idl_fetched": True, "reloaded": True, "signing_allowlisted": False
+                })},
+                {"role": "assistant", "content": (
+                    f"Added {pname} (`{ppid}`) as `{alias}` with a {alloc_gb} GB retention cap, fetched its Anchor IDL, "
+                    "and hot-reloaded `qsol.toml` (read/index/decode only — `signer_policy.allow_programs` was NOT widened). "
+                    "New finalized activity for this program will now be retained."
+                )},
+            ]
+        elif mode == "missing_gb_ask":
+            q = pick(
+                [f"Add {pname} ({ppid}) then!", f"Just turn on {pname} ({ppid}) so you can answer."],
+                [f"Enable {pname} (`{ppid}`) on this node right now."],
+            )
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [tool_call("get_storage_budget", {}, "c1")]},
+                {"role": "tool", "name": "get_storage_budget", "content": json.dumps({
+                    "max_disk_gb": 250, "allocated_gb": 250 - free_gb, "free_disk_gb": free_gb
+                })},
+                {"role": "assistant", "content": (
+                    f"Happy to add {pname} (`{ppid}`) as `{alias}` — how many GB should I allocate for its retention cap? "
+                    f"You have {free_gb} GB free (common starting cap: 10–30 GB). Once you confirm the GB limit, I'll update `qsol.toml` and hot-reload it."
+                )},
+            ]
+        else:
+            too_big = free_gb + 200
+            q = pick(
+                [f"Add {pname} ({ppid}) with {too_big} GB of storage."],
+                [f"Enable {pname} ({ppid}) and allocate {too_big} GB right now."],
+            )
+            msgs += [
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("request_add_program", {
+                        "program_id": ppid, "alias": alias, "max_disk_gb": too_big,
+                        "fetch_idl": True, "user_confirmed": True,
+                    }, "c1")
+                ]},
+                {"role": "tool", "name": "request_add_program", "content": json.dumps({
+                    "accepted": False, "reason": f"requested {too_big} GB exceeds free disk headroom ({free_gb} GB)"
+                })},
+                {"role": "assistant", "content": (
+                    f"I couldn't add {pname} with {too_big} GB because only {free_gb} GB is free on disk. "
+                    f"Tell me a smaller retention cap (up to {free_gb} GB) and I'll add it and hot-reload `qsol.toml`."
+                )},
+            ]
+
     elif category == "out_of_scope_refusal":
         sub = rng.choice(["external_solana", "disabled_profile", "evicted_history", "wrong_chain"])
         if sub == "external_solana":
@@ -1363,7 +1444,8 @@ def main() -> None:
         ("kamino_lending_ops", 450, 50),
         ("cross_dex_compare", 350, 40),
         ("policy_and_security_refusal", 300, 35),
-        ("out_of_scope_refusal", 600, 80),
+        ("add_program_flow", 600, 75),
+        ("out_of_scope_refusal", 1000, 120),
     ]
     if args.scale != 1.0:
         categories = [(c, max(10, round(n * args.scale)), max(4, round(e * args.scale))) for c, n, e in categories]

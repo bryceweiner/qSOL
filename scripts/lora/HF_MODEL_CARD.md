@@ -24,8 +24,8 @@ language:
 A single unified tool-calling LoRA (and merged GGUF release) fine-tuned on **`Qwen/Qwen3.5-0.8B`** to serve as the plain-English agentic interface for **QwenSOL**, a lightweight consensus-verified Solana developer node.
 
 ## What It Does
-Turns plain-English requests into **verified, GBNF-constrained tool calls** across 48 native Solana tools:
-- **Core node:** slot status, account provenance (`locally-replayed`, `external-refreshed`, `rpc-fallback`, `dirty-skipped`), indexed SPL/Token-2022 balances, tx summaries, event stream, Anchor IDL decoding.
+Turns plain-English requests into **verified, GBNF-constrained tool calls** across 50 native Solana tools:
+- **Core node & dynamic onboarding:** slot status, storage headroom (`get_storage_budget`), live program addition (`request_add_program` — asks user for GB cap, atomically updates `qsol.toml`, hot-reloads read/index/decode only), account provenance (`locally-replayed`, `external-refreshed`, `rpc-fallback`, `dirty-skipped`), indexed SPL/Token-2022 balances, tx summaries, event stream, Anchor IDL decoding.
 - **PumpSwap (`pAMMBay6...`):** pools, swaps, anomaly checks, deterministic quotes, LP deposit/withdraw, `extend_account` repair, permissionless creator fee sweeps.
 - **xStocks (Backed Finance Token-2022):** `AAPLx`, `TSLAx`, `NVDAx`, `SPYx`, `CRCLx` — distinguishes raw ledger units vs. `ScaledUiAmountConfig` multiplier, tracks pause/freeze/authority corporate actions.
 - **Raydium (`AMM v4` / `CPMM` / `CLMM` / `Router`):** pool reads, quotes, swaps, CLMM LP actions.
