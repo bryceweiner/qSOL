@@ -71,12 +71,15 @@ Trained on **600 boosted stratified examples** (`1` epoch, `75` steps, `r=16, al
 Synthetic multi-turn dataset generated from `compact_tool_schemas.json` (`v1.4.0`, **11,300 train / 1,340 disjoint holdout**, 34 categories, **50/50 tools**, `min_tool_calls=150`, 10/10 Anchor IDLs, 0 schema errors, 0 entity/prompt overlap, compact 1-line tool signatures fitting 100% ≤ 4,096 real BPE tokens). Real anonymized mainnet `qsol_svm` traces should be blended in before v1.0 release.
 
 ## Artifacts (Local Exports — `scripts/lora/out/`, gitignored)
-- **v1.4 (50 tools):**
-  - `qsol-v14-lora-r16/adapter_model.safetensors` (`39 MB`)
-  - `release-v14/Qwen3.5-0.8B-QwenSOL-IQ4_XS.gguf` (`465 MB`, sha256 `e7eda06e6f48...`, **verified loading on Metal inside `qsol`**)
-  - `release-v14/Qwen3.5-0.8B-QwenSOL-Q4_K_M.gguf` (`489 MB`, sha256 `f8d7d1074b6f...`)
-  - `release-v14/Qwen3.5-0.8B-QwenSOL-f16.gguf` (`1.4 GB`, sha256 `d2b490416466...`)
-- **v0.1 (48 tools, prior baseline):** `qsol-lora-r16/` and `release/`.
+- **v1.7 (65 tools, `r=32`, 750 ex alpha — `eval_report_v17_fp16_59.json`):**
+  - Holdout loss: **`0.6259` → `0.1207`** (steady `234 tok/s`, midpoint checkpoint step 47)
+  - Unconstrained eval (`59` categories): **`94.74%` schema-valid (`54/57`)**, **`68.42%` exact multi-call match (`39/57`)**, **`50%` strict refusal (`1/2`)** — only `2.7%` (`750/27,788`) of the dataset seen (`~11` ex/cat). Multi-call chains already hit 2/3–3/4 parallel calls; full `27,788`-row training planned in-house on **EVO-X3 ROCm 7.1 (`gfx1151`)**.
+  - `qsol-v17-lora-r32/adapter_model.safetensors` (`78 MB`)
+  - `release-v17/Qwen3.5-0.8B-QwenSOL-IQ4_XS.gguf` (`465 MB`, sha256 `3784929ac212...`)
+  - `release-v17/Qwen3.5-0.8B-QwenSOL-Q4_K_M.gguf` (`489 MB`, sha256 `58e470d5c07b...`)
+  - `release-v17/Qwen3.5-0.8B-QwenSOL-f16.gguf` (`1.4 GB`, sha256 `118af4f1c03f...`)
+- **v1.4 (50 tools, `r=16`, 600 ex alpha):** `qsol-v14-lora-r16/` and `release-v14/`.
+- **v0.1 (48 tools, `r=16`, 312 ex alpha):** `qsol-lora-r16/` and `release/`.
 - Requires `llama.cpp` commit `>= 8f3abefc` (fused 284-tensor Qwen3.5 layout: `ssm_beta_alpha`, `attn_qkv_gate`).
 
 ## License
