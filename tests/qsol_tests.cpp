@@ -765,6 +765,292 @@ void test_http_keepalive_ws_pong_and_blockhash_ring() {
     g_passed++;
 }
 
+void test_account_coherency_and_tombstoning() {
+    auto tmp = fs::temp_directory_path() / "qsol_test_coherency";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    std::string err;
+    CHECK(store.open(scfg, &err));
+
+    auto wallet_pk = *qsol::enc::b58_to_pubkey("29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    qsol::Pubkey ata_keep_pk{}, ata_ghost_pk{}, ata_new_pk{}, ata_keg_pk{}, mint_pk{};
+    ata_keep_pk[0] = 0x10;
+    ata_ghost_pk[0] = 0x20;
+    ata_new_pk[0] = 0x30;
+    ata_keg_pk[0] = 0x40;
+    mint_pk[0] = 0x50;
+
+    std::string wallet_b58 = qsol::enc::pubkey_to_b58(wallet_pk);
+    std::string ata_keep_b58 = qsol::enc::pubkey_to_b58(ata_keep_pk);
+    std::string ata_ghost_b58 = qsol::enc::pubkey_to_b58(ata_ghost_pk);
+    std::string ata_new_b58 = qsol::enc::pubkey_to_b58(ata_new_pk);
+    std::string t22_b58 = qsol::enc::pubkey_to_b58(qsol::Store::spl_token_2022_program_id());
+    std::string tkeg_b58 = qsol::enc::pubkey_to_b58(qsol::Store::spl_token_program_id());
+
+    auto make_tok_data = [&](const qsol::Pubkey& owner) {
+        std::vector<uint8_t> d(165, 0);
+        std::memcpy(d.data(), mint_pk.data(), 32);
+        std::memcpy(d.data() + 32, owner.data(), 32);
+        d[108] = 1;
+        return d;
+    };
+
+    // Seed stale SQLite state mirroring the production Bug 1 & Bug 2 conditions.
+    qsol::AccountRecord wrec;
+    wrec.pubkey = wallet_pk;
+    wrec.lamports = 4530241062ULL;
+    wrec.slot = 100;
+    wrec.provenance = qsol::Provenance::RpcSeeded;
+    CHECK(store.upsert_account(wrec, false));
+
+    qsol::AccountRecord keep_rec;
+    keep_rec.pubkey = ata_keep_pk;
+    keep_rec.owner = qsol::Store::spl_token_2022_program_id();
+    keep_rec.lamports = 767350ULL;
+    keep_rec.slot = 100;
+    keep_rec.provenance = qsol::Provenance::RpcSeeded;
+    keep_rec.data = make_tok_data(wallet_pk);
+    CHECK(store.upsert_account(keep_rec, false));
+
+    qsol::AccountRecord ghost_rec = keep_rec;
+    ghost_rec.pubkey = ata_ghost_pk;
+    CHECK(store.upsert_account(ghost_rec, false));
+
+    qsol::AccountRecord keg_rec = keep_rec;
+    keg_rec.pubkey = ata_keg_pk;
+    keg_rec.owner = qsol::Store::spl_token_program_id();
+    CHECK(store.upsert_account(keg_rec, false));
+
+    // Verify Store-level tombstoning & selective stale-ATA deletion.
+    qsol::AccountRecord zero_rec = ghost_rec;
+    zero_rec.lamports = 0;
+    CHECK(store.upsert_account(zero_rec, true));
+    CHECK(!store.get_account(ata_ghost_pk).has_value());
+
+    CHECK(store.upsert_account(ghost_rec, false));
+    CHECK(store.delete_stale_token_accounts(wallet_pk, qsol::Store::spl_token_2022_program_id(), {ata_keep_pk}) == 1);
+    CHECK(!store.get_account(ata_ghost_pk).has_value());
+    CHECK(store.get_account(ata_keep_pk).has_value());
+    CHECK(store.get_account(ata_keg_pk).has_value()); // unrelated Tokenkeg untouched
+
+    // Verify Runtime::flush_dirty_refreshes tombstones lamports == 0 accounts and clears dirty flag.
+    CHECK(store.upsert_account(ghost_rec, false));
+    qsol::consensus::EpochBlsRegistry bls;
+    qsol::Runtime rt(store, bls, {});
+    CHECK(rt.init(&err));
+    qsol::Signature64 dsig{};
+    CHECK(store.mark_dirty(ata_ghost_pk, 105, dsig));
+    rt.set_rpc_refresh_fn([&](const std::vector<qsol::Pubkey>& pks) {
+        std::vector<qsol::AccountRecord> out;
+        for (const auto& pk : pks) {
+            qsol::AccountRecord t;
+            t.pubkey = pk;
+            t.lamports = 0;
+            out.push_back(t);
+        }
+        return out;
+    });
+    CHECK(rt.flush_dirty_refreshes() == 1);
+    CHECK(!store.get_account(ata_ghost_pk).has_value());
+    CHECK(!store.is_dirty(ata_ghost_pk));
+
+    // Re-seed ghost so the live mock upstream test proves HTTP read-through evicts it.
+    CHECK(store.upsert_account(ghost_rec, false));
+
+    // Spin up a loopback mock upstream RPC server representing live mainnet state.
+    int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(0);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    CHECK(::bind(lfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(lfd, 16) == 0);
+    socklen_t alen = sizeof(addr);
+    CHECK(::getsockname(lfd, reinterpret_cast<sockaddr*>(&addr), &alen) == 0);
+    uint16_t mock_port = ntohs(addr.sin_port);
+
+    std::atomic<bool> mock_stop{false};
+    std::atomic<int> mock_http_status{200};
+    std::atomic<uint64_t> live_wallet_lamports{4464969744ULL};
+    std::atomic<uint64_t> live_slot{250};
+    std::atomic<bool> include_ata_new{true};
+    std::string tok_b64 = qsol::enc::to_base64(keep_rec.data.data(), keep_rec.data.size());
+
+    std::thread mock_srv([&]() {
+        while (!mock_stop.load()) {
+            int cfd = ::accept(lfd, nullptr, nullptr);
+            if (cfd < 0) break;
+            std::string raw;
+            char buf[4096];
+            size_t h_end = std::string::npos;
+            size_t cl = 0;
+            while (true) {
+                ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                raw.append(buf, static_cast<size_t>(n));
+                if (h_end == std::string::npos) {
+                    h_end = raw.find("\r\n\r\n");
+                    if (h_end != std::string::npos) {
+                        auto p = raw.find("Content-Length:");
+                        if (p == std::string::npos) p = raw.find("content-length:");
+                        if (p != std::string::npos) cl = std::stoull(raw.substr(p + 15));
+                    }
+                }
+                if (h_end != std::string::npos && raw.size() >= h_end + 4 + cl) break;
+            }
+            if (h_end == std::string::npos) { ::close(cfd); continue; }
+            std::string body = raw.substr(h_end + 4, cl);
+            auto req = json::parse(body, nullptr, false);
+            int status = mock_http_status.load();
+            std::string resp_body;
+            if (status != 200) {
+                resp_body = R"({"error":"upstream rate limited"})";
+            } else {
+                std::string m = req.value("method", "");
+                json id = req.contains("id") ? req["id"] : json(1);
+                json params = req.value("params", json::array());
+                uint64_t slot = live_slot.load();
+                uint64_t wlam = live_wallet_lamports.load();
+                auto acct_json = [&](uint64_t lam, const std::string& own, bool slice) {
+                    return json{
+                        {"lamports", lam}, {"owner", own}, {"executable", false},
+                        {"rentEpoch", 0}, {"space", slice ? 0 : 165},
+                        {"data", json::array({slice ? "" : tok_b64, "base64"})},
+                    };
+                };
+                if (m == "getBalance") {
+                    resp_body = json{{"jsonrpc", "2.0"}, {"id", id},
+                                     {"result", {{"context", {{"slot", slot}}}, {"value", wlam}}}}.dump();
+                } else if (m == "getAccountInfo") {
+                    std::string k = params[0].get<std::string>();
+                    bool slice = params.size() > 1 && params[1].is_object() && params[1].contains("dataSlice");
+                    json v = (k == wallet_b58) ? json{{"lamports", wlam}, {"owner", "11111111111111111111111111111111"},
+                                                      {"executable", false}, {"rentEpoch", 0}, {"data", json::array({"", "base64"})}}
+                           : (k == ata_keep_b58) ? acct_json(767350ULL, t22_b58, slice) : json(nullptr);
+                    resp_body = json{{"jsonrpc", "2.0"}, {"id", id},
+                                     {"result", {{"context", {{"slot", slot}}}, {"value", v}}}}.dump();
+                } else if (m == "getMultipleAccounts") {
+                    bool slice = params.size() > 1 && params[1].is_object() && params[1].contains("dataSlice");
+                    json vals = json::array();
+                    for (const auto& k : params[0]) {
+                        std::string ks = k.get<std::string>();
+                        if (ks == wallet_b58) {
+                            vals.push_back({{"lamports", wlam}, {"owner", "11111111111111111111111111111111"},
+                                            {"executable", false}, {"rentEpoch", 0}, {"data", json::array({"", "base64"})}});
+                        } else if (ks == ata_keep_b58 || (include_ata_new.load() && ks == ata_new_b58)) {
+                            vals.push_back(acct_json(767350ULL, t22_b58, slice));
+                        } else {
+                            vals.push_back(nullptr); // ghost is closed on mainnet
+                        }
+                    }
+                    resp_body = json{{"jsonrpc", "2.0"}, {"id", id},
+                                     {"result", {{"context", {{"slot", slot}}}, {"value", vals}}}}.dump();
+                } else if (m == "getTokenAccountsByOwner") {
+                    bool slice = params.size() > 2 && params[2].is_object() && params[2].contains("dataSlice");
+                    json vals = json::array();
+                    vals.push_back({{"pubkey", ata_keep_b58}, {"account", acct_json(767350ULL, t22_b58, slice)}});
+                    if (include_ata_new.load()) {
+                        vals.push_back({{"pubkey", ata_new_b58}, {"account", acct_json(767350ULL, t22_b58, slice)}});
+                    }
+                    resp_body = json{{"jsonrpc", "2.0"}, {"id", id},
+                                     {"result", {{"context", {{"slot", slot}}}, {"value", vals}}}}.dump();
+                } else if (m == "simulateTransaction") {
+                    json accts = json::array();
+                    accts.push_back({{"lamports", wlam - 5000ULL}, {"owner", "11111111111111111111111111111111"},
+                                     {"executable", false}, {"rentEpoch", 0}, {"data", json::array({"", "base64"})}});
+                    accts.push_back(acct_json(767350ULL, t22_b58, false));
+                    resp_body = json{{"jsonrpc", "2.0"}, {"id", id},
+                                     {"result", {{"context", {{"slot", slot}}},
+                                                 {"value", {{"err", nullptr}, {"accounts", accts}}}}}}.dump();
+                }
+            }
+            std::string hresp = "HTTP/1.1 " + std::to_string(status) + " OK\r\nContent-Type: application/json\r\n"
+                                "Content-Length: " + std::to_string(resp_body.size()) + "\r\nConnection: close\r\n\r\n" + resp_body;
+            ::send(cfd, hresp.data(), hresp.size(), 0);
+            ::close(cfd);
+        }
+    });
+
+    qsol::ApiServerConfig acfg;
+    acfg.rpc_fallback = "http://127.0.0.1:" + std::to_string(mock_port);
+    acfg.strict_offline = false;
+    acfg.indexed_spl_token_owners.insert(wallet_b58);
+    acfg.watched_programs.insert("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
+    qsol::ApiServer api(acfg, store, rt);
+
+    int sc = 0;
+    std::vector<std::pair<std::string, std::string>> rh;
+
+    // 1. Pre-read via getMultipleAccounts & getTokenAccountsByOwner (with dataSlice!) vs simulateTransaction.
+    auto gma = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "getMultipleAccounts"},
+             {"params", json::array({json::array({wallet_b58, ata_keep_b58, ata_ghost_b58}), {{"encoding", "base64"}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    CHECK(gma["result"]["context"]["slot"] == 250);
+    CHECK(gma["result"]["value"][0]["lamports"] == 4464969744ULL);
+    CHECK(gma["result"]["value"][1]["lamports"] == 767350ULL);
+    CHECK(gma["result"]["value"][2].is_null());
+    CHECK(!store.get_account(ata_ghost_pk).has_value()); // tombstoned in SQLite!
+    CHECK(store.get_account(wallet_pk)->lamports == 4464969744ULL); // SQLite updated live!
+
+    auto sim = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "simulateTransaction"},
+             {"params", json::array({"AA==", {{"accounts", {{"addresses", json::array({wallet_b58, ata_keep_b58})}}}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    int64_t delta = static_cast<int64_t>(sim["result"]["value"]["accounts"][0]["lamports"].get<uint64_t>()) -
+                    static_cast<int64_t>(gma["result"]["value"][0]["lamports"].get<uint64_t>());
+    CHECK(delta == -5000);
+
+    // 2. Re-seed ghost and verify getTokenAccountsByOwner with dataSlice evicts ghost WITHOUT wiping kept ATA's 165B data!
+    CHECK(store.upsert_account(ghost_rec, false));
+    auto gt = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "getTokenAccountsByOwner"},
+             {"params", json::array({wallet_b58, {{"programId", t22_b58}},
+                                     {{"encoding", "base64"}, {"dataSlice", {{"offset", 0}, {"length", 0}}}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    CHECK(gt["result"]["value"].size() == 2); // ata_keep + ata_new (NO ghost!)
+    CHECK(!store.get_account(ata_ghost_pk).has_value());
+    CHECK(store.get_account(ata_keep_pk)->data.size() == 165); // dataSlice did not clobber cached bytes!
+
+    // 3. Sell closes ata_new -> next getTokenAccountsByOwner immediately omits it & evicts from SQLite.
+    include_ata_new.store(false);
+    auto gt2 = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "getTokenAccountsByOwner"},
+             {"params", json::array({wallet_b58, {{"programId", t22_b58}}, {{"encoding", "base64"}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    CHECK(gt2["result"]["value"].size() == 1);
+    CHECK(gt2["result"]["value"][0]["pubkey"] == ata_keep_b58);
+    CHECK(store.get_token_accounts_by_owner(wallet_pk, std::nullopt, qsol::Store::spl_token_2022_program_id()).size() == 1);
+
+    // 4. Upstream 429 fails closed (-32005) — NEVER serves stale SQLite balance!
+    mock_http_status.store(429);
+    auto err_gma = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 5}, {"method", "getMultipleAccounts"},
+             {"params", json::array({json::array({wallet_b58}), {{"encoding", "base64"}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    CHECK(err_gma["error"]["code"] == -32005);
+
+    auto err_gt = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 6}, {"method", "getTokenAccountsByOwner"},
+             {"params", json::array({wallet_b58, {{"programId", t22_b58}}, {{"encoding", "base64"}}})}}.dump(),
+        {}, "127.0.0.1", sc, rh));
+    CHECK(err_gt["error"]["code"] == -32005);
+
+    mock_stop.store(true);
+    ::shutdown(lfd, SHUT_RDWR);
+    ::close(lfd);
+    mock_srv.join();
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
 } // namespace
 
 int main() {
@@ -774,6 +1060,7 @@ int main() {
     test_llm_gate_and_billing_seam_and_relay();
     test_dirty_refresh_and_strict_offline();
     test_http_keepalive_ws_pong_and_blockhash_ring();
+    test_account_coherency_and_tombstoning();
     std::cout << "ALL " << g_passed << " QwenSOL test suites PASSED\n";
     return 0;
 }

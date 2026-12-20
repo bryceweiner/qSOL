@@ -28,6 +28,7 @@ struct ApiServerConfig {
     std::string rpc_fallback;
     bool strict_offline = false;
     std::unordered_set<std::string> indexed_spl_token_owners;
+    std::unordered_set<std::string> watched_programs;
 };
 
 struct WsConn {
@@ -110,6 +111,8 @@ private:
                                     uint64_t& slot_span_out, std::string& prov_out,
                                     int* http_status_out = nullptr);
     std::string proxy_rpc_fallback(const std::string& req_json, std::string* err_out);
+    bool is_locally_replayed(const AccountRecord& acct) const;
+    void reconcile_rpc_account(const Pubkey& pk, const std::string& val_json, uint64_t slot, bool has_data_slice);
     std::optional<uint8_t> get_mint_decimals(const Pubkey& mint);
     void record_meter(const std::string& subject, const std::string& proto,
                       const std::string& endpoint, uint64_t bytes_out,

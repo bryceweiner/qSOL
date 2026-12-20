@@ -583,6 +583,42 @@ ApiServer::HealthStatus ApiServer::check_health(uint64_t cur_slot) const {
     return hs;
 }
 
+bool ApiServer::is_locally_replayed(const AccountRecord& acct) const {
+    return acct.provenance == Provenance::LocallyReplayed &&
+           cfg_.watched_programs.count(enc::pubkey_to_b58(acct.owner)) > 0;
+}
+
+void ApiServer::reconcile_rpc_account(const Pubkey& pk, const std::string& val_json, uint64_t slot, bool has_data_slice) {
+    auto v = json::parse(val_json, nullptr, false);
+    if (!v.is_object()) {
+        store_.delete_account(pk);
+        return;
+    }
+    uint64_t lamports = v.value("lamports", 0ULL);
+    if (lamports == 0) {
+        store_.delete_account(pk);
+        return;
+    }
+    if (has_data_slice) return;
+    if (!v.contains("data") || !v["data"].is_array() || v["data"].empty() || !v["data"][0].is_string()) {
+        return;
+    }
+    std::string enc_name = (v["data"].size() > 1 && v["data"][1].is_string()) ? v["data"][1].get<std::string>() : "base64";
+    if (enc_name != "base64") return;
+    auto raw = enc::from_base64(v["data"][0].get<std::string>());
+    if (!raw) return;
+    AccountRecord rec;
+    rec.pubkey = pk;
+    if (auto ow = enc::b58_to_pubkey(v.value("owner", ""))) rec.owner = *ow;
+    rec.lamports = lamports;
+    rec.executable = v.value("executable", false);
+    rec.rent_epoch = v.value("rentEpoch", 0ULL);
+    rec.slot = slot;
+    rec.provenance = Provenance::ExternalRefreshed;
+    rec.data = std::move(*raw);
+    store_.upsert_account(rec, false);
+}
+
 std::string ApiServer::proxy_rpc_fallback(const std::string& req_json, std::string* err_out) {
     if (cfg_.strict_offline || cfg_.rpc_fallback.empty()) {
         if (err_out) *err_out = "rpc_fallback unavailable (--strict-offline or not configured)";
@@ -744,17 +780,24 @@ std::string ApiServer::dispatch_rpc_single(
         if (params.empty() || !params[0].is_string()) return err_res(-32602, "missing pubkey");
         auto pk = enc::b58_to_pubkey(params[0].get<std::string>());
         if (!pk) return err_res(-32602, "invalid pubkey");
+        bool online = (!cfg_.strict_offline && !cfg_.rpc_fallback.empty());
         auto acct = store_.get_account(*pk);
-        if (acct) {
+        if (acct && (!online || is_locally_replayed(*acct))) {
             prov_out = provenance_to_string(acct->provenance);
             return ok_res({{"context", {{"slot", cur_slot}}}, {"value", acct->lamports}});
         }
-        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+        if (online) {
             prov_out = "rpc-fallback";
             std::string ferr;
             auto fb = proxy_rpc_fallback(req_json, &ferr);
-            if (!fb.empty()) return fb;
-            return err_res(-32005, ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            auto fbj = json::parse(fb, nullptr, false);
+            if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object()) {
+                if (fbj["result"].value("value", 0ULL) == 0ULL) {
+                    store_.delete_account(*pk);
+                }
+            }
+            return fb;
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", 0}});
     }
@@ -763,8 +806,10 @@ std::string ApiServer::dispatch_rpc_single(
         auto pk = enc::b58_to_pubkey(params[0].get<std::string>());
         if (!pk) return err_res(-32602, "invalid pubkey");
         std::string encoding = extract_encoding(params, 1);
+        bool has_slice = (params.size() > 1 && params[1].is_object() && params[1].contains("dataSlice"));
+        bool online = (!cfg_.strict_offline && !cfg_.rpc_fallback.empty());
         auto acct = store_.get_account(*pk);
-        if (acct) {
+        if (acct && !has_slice && (!online || is_locally_replayed(*acct))) {
             bool is_tok = (acct->owner == Store::spl_token_program_id() ||
                            acct->owner == Store::spl_token_2022_program_id());
             if (encoding != "jsonParsed" || (is_tok && acct->data.size() >= 165)) {
@@ -778,20 +823,29 @@ std::string ApiServer::dispatch_rpc_single(
                 return ok_res({{"context", {{"slot", acct->slot}}}, {"value", format_account_value(*acct, encoding, dec)}});
             }
         }
-        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+        if (online) {
             prov_out = "rpc-fallback";
             std::string ferr;
             auto fb = proxy_rpc_fallback(req_json, &ferr);
-            if (!fb.empty()) return fb;
-            return err_res(-32005, ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            auto fbj = json::parse(fb, nullptr, false);
+            if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object() &&
+                fbj["result"].contains("value")) {
+                uint64_t rslot = fbj["result"].value("context", json::object()).value("slot", cur_slot);
+                reconcile_rpc_account(*pk, fbj["result"]["value"].dump(), rslot, has_slice);
+            }
+            return fb;
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", nullptr}});
     }
     if (method == "getMultipleAccounts") {
         if (params.empty() || !params[0].is_array()) return err_res(-32602, "missing pubkeys array");
         std::string encoding = extract_encoding(params, 1);
+        bool has_slice = (params.size() > 1 && params[1].is_object() && params[1].contains("dataSlice"));
+        bool online = (!cfg_.strict_offline && !cfg_.rpc_fallback.empty());
         json arr = json::array();
         std::vector<size_t> miss_idx;
+        std::vector<Pubkey> miss_pks;
         json miss_keys = json::array();
         for (size_t i = 0; i < params[0].size(); ++i) {
             const auto& item = params[0][i];
@@ -799,15 +853,17 @@ std::string ApiServer::dispatch_rpc_single(
             auto pk = enc::b58_to_pubkey(item.get<std::string>());
             if (!pk) return err_res(-32602, "invalid pubkey");
             auto acct = store_.get_account(*pk);
-            if (acct && encoding != "jsonParsed") {
+            if (acct && encoding != "jsonParsed" && !has_slice && (!online || is_locally_replayed(*acct))) {
                 arr.push_back(format_account_value(*acct, encoding));
             } else {
                 arr.push_back(nullptr);
                 miss_idx.push_back(i);
+                miss_pks.push_back(*pk);
                 miss_keys.push_back(item.get<std::string>());
             }
         }
-        if (!miss_keys.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+        uint64_t resp_slot = cur_slot;
+        if (!miss_keys.empty() && online) {
             prov_out = "rpc-fallback";
             json cfg_obj = (params.size() > 1 && params[1].is_object()) ? params[1] : json{{"encoding", encoding}};
             json fb_req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", "getMultipleAccounts"},
@@ -819,13 +875,15 @@ std::string ApiServer::dispatch_rpc_single(
             if (fbj.is_object() && fbj.contains("error")) return fb;
             if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object() &&
                 fbj["result"].contains("value") && fbj["result"]["value"].is_array()) {
+                resp_slot = fbj["result"].value("context", json::object()).value("slot", cur_slot);
                 const auto& vals = fbj["result"]["value"];
                 for (size_t j = 0; j < vals.size() && j < miss_idx.size(); ++j) {
+                    reconcile_rpc_account(miss_pks[j], vals[j].dump(), resp_slot, has_slice);
                     arr[miss_idx[j]] = vals[j];
                 }
             }
         }
-        return ok_res({{"context", {{"slot", cur_slot}}}, {"value", std::move(arr)}});
+        return ok_res({{"context", {{"slot", resp_slot}}}, {"value", std::move(arr)}});
     }
     if (method == "getProgramAccounts") {
         if (params.empty() || !params[0].is_string()) return err_res(-32602, "missing program_id");
@@ -849,15 +907,9 @@ std::string ApiServer::dispatch_rpc_single(
         std::string owner_b58 = params[0].get<std::string>();
         auto owner = enc::b58_to_pubkey(owner_b58);
         if (!owner) return err_res(-32602, "invalid owner pubkey");
-        // Proxy un-indexed wallets cleanly so existing apps never see missing accounts.
-        if (!cfg_.indexed_spl_token_owners.empty() &&
-            cfg_.indexed_spl_token_owners.count(owner_b58) == 0 &&
-            !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
-            prov_out = "rpc-fallback";
-            auto fb = proxy_rpc_fallback(req_json, nullptr);
-            if (!fb.empty()) return fb;
-        }
         std::string encoding = extract_encoding(params, 2);
+        bool has_slice = (params.size() > 2 && params[2].is_object() && params[2].contains("dataSlice"));
+        bool has_extra_filters = (params.size() > 2 && params[2].is_object() && params[2].contains("filters"));
         std::optional<Pubkey> mint;
         std::optional<Pubkey> prog;
         if (params[1].contains("mint") && params[1]["mint"].is_string()) {
@@ -865,6 +917,35 @@ std::string ApiServer::dispatch_rpc_single(
         }
         if (params[1].contains("programId") && params[1]["programId"].is_string()) {
             prog = enc::b58_to_pubkey(params[1]["programId"].get<std::string>());
+        }
+        // Online mode: always read through rpc_fallback so token account opens/closes stay
+        // 100% coherent with simulateTransaction, and reconcile/tombstone local SQLite cache.
+        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            auto fbj = json::parse(fb, nullptr, false);
+            if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object() &&
+                fbj["result"].contains("value") && fbj["result"]["value"].is_array()) {
+                uint64_t rslot = fbj["result"].value("context", json::object()).value("slot", cur_slot);
+                std::vector<Pubkey> live_pks;
+                for (const auto& item : fbj["result"]["value"]) {
+                    if (!item.is_object()) continue;
+                    auto apk = enc::b58_to_pubkey(item.value("pubkey", ""));
+                    if (!apk || !item.contains("account") || !item["account"].is_object()) continue;
+                    if (item["account"].value("lamports", 0ULL) == 0ULL) {
+                        store_.delete_account(*apk);
+                        continue;
+                    }
+                    live_pks.push_back(*apk);
+                    reconcile_rpc_account(*apk, item["account"].dump(), rslot, has_slice);
+                }
+                if (prog && !mint && !has_extra_filters) {
+                    store_.delete_stale_token_accounts(*owner, *prog, live_pks);
+                }
+            }
+            return fb;
         }
         auto accts = store_.get_token_accounts_by_owner(*owner, mint, prog);
         json arr = json::array();

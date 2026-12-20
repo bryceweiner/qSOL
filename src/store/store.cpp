@@ -286,11 +286,39 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return false;
 
+    uint64_t byte_size = 32 + 32 + 32 + acct.data.size() + 64;
+
+    if (acct.lamports == 0) {
+        sqlite3_stmt* dstmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &dstmt, nullptr) != SQLITE_OK) {
+            return false;
+        }
+        sqlite3_bind_blob(dstmt, 1, acct.pubkey.data(), 32, SQLITE_TRANSIENT);
+        bool ok = (sqlite3_step(dstmt) == SQLITE_DONE);
+        sqlite3_finalize(dstmt);
+
+        if (ok && record_history) {
+            sqlite3_stmt* hstmt = nullptr;
+            const char* hsql =
+                "INSERT OR REPLACE INTO account_history(slot, pubkey, owner, lamports, provenance, data, byte_size) "
+                "VALUES(?1,?2,?3,0,?4,?5,?6);";
+            if (sqlite3_prepare_v2(db_, hsql, -1, &hstmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(hstmt, 1, static_cast<sqlite3_int64>(acct.slot));
+                sqlite3_bind_blob(hstmt, 2, acct.pubkey.data(), 32, SQLITE_TRANSIENT);
+                sqlite3_bind_blob(hstmt, 3, acct.owner.data(), 32, SQLITE_TRANSIENT);
+                sqlite3_bind_int(hstmt, 4, static_cast<int>(acct.provenance));
+                sqlite3_bind_blob(hstmt, 5, "", 0, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(hstmt, 6, static_cast<sqlite3_int64>(byte_size));
+                sqlite3_step(hstmt);
+                sqlite3_finalize(hstmt);
+            }
+        }
+        return ok;
+    }
+
     auto token_owner = acct.token_owner.has_value()
         ? acct.token_owner
         : extract_spl_token_owner(acct.owner, acct.data);
-
-    uint64_t byte_size = 32 + 32 + 32 + acct.data.size() + 64;
 
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
@@ -339,13 +367,75 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
     return ok;
 }
 
+bool Store::delete_account(const Pubkey& pubkey) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!db_) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_blob(stmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+
+    sqlite3_stmt* dstmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dstmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_blob(dstmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
+        sqlite3_step(dstmt);
+        sqlite3_finalize(dstmt);
+    }
+    return ok;
+}
+
+size_t Store::delete_stale_token_accounts(
+    const Pubkey& owner,
+    const Pubkey& program_id,
+    const std::vector<Pubkey>& keep_pubkeys
+) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!db_) return 0;
+    std::vector<Pubkey> existing;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql =
+        "SELECT pubkey FROM accounts_live WHERE token_owner=?1 AND owner=?2;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_blob(stmt, 1, owner.data(), 32, SQLITE_TRANSIENT);
+    sqlite3_bind_blob(stmt, 2, program_id.data(), 32, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        existing.push_back(read_pubkey(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+
+    size_t deleted = 0;
+    for (const auto& pk : existing) {
+        bool keep = false;
+        for (const auto& k : keep_pubkeys) {
+            if (k == pk) { keep = true; break; }
+        }
+        if (keep) continue;
+        sqlite3_stmt* del = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &del, nullptr) == SQLITE_OK) {
+            sqlite3_bind_blob(del, 1, pk.data(), 32, SQLITE_TRANSIENT);
+            if (sqlite3_step(del) == SQLITE_DONE) deleted++;
+            sqlite3_finalize(del);
+        }
+        sqlite3_stmt* dd = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dd, nullptr) == SQLITE_OK) {
+            sqlite3_bind_blob(dd, 1, pk.data(), 32, SQLITE_TRANSIENT);
+            sqlite3_step(dd);
+            sqlite3_finalize(dd);
+        }
+    }
+    return deleted;
+}
+
 std::optional<AccountRecord> Store::get_account(const Pubkey& pubkey) const {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return std::nullopt;
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "SELECT pubkey, owner, lamports, executable, rent_epoch, slot, provenance, token_owner, data "
-        "FROM accounts_live WHERE pubkey=?1;";
+        "FROM accounts_live WHERE pubkey=?1 AND lamports > 0;";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_blob(stmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
     std::optional<AccountRecord> out;
@@ -383,7 +473,7 @@ std::vector<AccountRecord> Store::get_program_accounts(const Pubkey& program_id,
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "SELECT pubkey, owner, lamports, executable, rent_epoch, slot, provenance, token_owner, data "
-        "FROM accounts_live WHERE owner=?1 LIMIT ?2;";
+        "FROM accounts_live WHERE owner=?1 AND lamports > 0 LIMIT ?2;";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
     sqlite3_bind_blob(stmt, 1, program_id.data(), 32, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(limit));
@@ -415,7 +505,7 @@ std::vector<AccountRecord> Store::get_token_accounts_by_owner(
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "SELECT pubkey, owner, lamports, executable, rent_epoch, slot, provenance, token_owner, data "
-        "FROM accounts_live WHERE token_owner=?1;";
+        "FROM accounts_live WHERE token_owner=?1 AND lamports > 0;";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
     sqlite3_bind_blob(stmt, 1, owner.data(), 32, SQLITE_TRANSIENT);
     while (sqlite3_step(stmt) == SQLITE_ROW) {

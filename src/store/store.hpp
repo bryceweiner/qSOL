@@ -74,7 +74,14 @@ public:
     bool is_open() const { return db_ != nullptr; }
 
     // Live account state (pinned — never evicted by max_disk_bytes).
+    // Upserting lamports == 0 tombstones/removes the account from accounts_live.
     bool upsert_account(const AccountRecord& acct, bool record_history = true);
+    bool delete_account(const Pubkey& pubkey);
+    size_t delete_stale_token_accounts(
+        const Pubkey& owner,
+        const Pubkey& program_id,
+        const std::vector<Pubkey>& keep_pubkeys
+    );
     std::optional<AccountRecord> get_account(const Pubkey& pubkey) const;
     std::vector<AccountRecord> get_accounts(const std::vector<Pubkey>& pubkeys) const;
     std::vector<AccountRecord> get_program_accounts(const Pubkey& program_id, size_t limit = 10000) const;

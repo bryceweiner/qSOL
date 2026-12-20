@@ -152,7 +152,11 @@ void seed_accounts_from_rpc(const std::string& rpc_url,
             auto aj = json::parse(ai.body, nullptr, false);
             if (aj.is_object() && aj.contains("result") && aj["result"].is_object()) {
                 uint64_t slot = aj["result"].value("context", json::object()).value("slot", 0ULL);
-                if (upsert_from_rpc_val(*owner_pk, aj["result"]["value"], slot)) seeded++;
+                if (!aj["result"]["value"].is_object()) {
+                    store.delete_account(*owner_pk);
+                } else if (upsert_from_rpc_val(*owner_pk, aj["result"]["value"], slot)) {
+                    seeded++;
+                }
             }
         }
         for (const char* tprog : token_progs) {
@@ -167,10 +171,13 @@ void seed_accounts_from_rpc(const std::string& rpc_url,
             uint64_t slot = tj["result"].value("context", json::object()).value("slot", 0ULL);
             const auto& vals = tj["result"]["value"];
             if (!vals.is_array()) continue;
+            std::vector<qsol::Pubkey> live_pks;
             for (const auto& item : vals) {
                 if (!item.is_object()) continue;
                 auto apk = qsol::enc::b58_to_pubkey(item.value("pubkey", ""));
-                if (apk && upsert_from_rpc_val(*apk, item["account"], slot)) {
+                if (apk && item["account"].is_object() && item["account"].value("lamports", 0ULL) > 0ULL &&
+                    upsert_from_rpc_val(*apk, item["account"], slot)) {
+                    live_pks.push_back(*apk);
                     seeded++;
                     // Seed mint account (decimals at byte 44) so jsonParsed uiAmount works locally.
                     if (item["account"].is_object() && item["account"].contains("data") &&
@@ -199,6 +206,13 @@ void seed_accounts_from_rpc(const std::string& rpc_url,
                     }
                 }
             }
+            if (auto tprog_pk = qsol::enc::b58_to_pubkey(tprog)) {
+                size_t pruned = store.delete_stale_token_accounts(*owner_pk, *tprog_pk, live_pks);
+                if (pruned > 0) {
+                    qsol::log::info("main", "Pruned " + std::to_string(pruned) +
+                                    " closed token account(s) for " + own.owner);
+                }
+            }
         }
     }
 
@@ -223,7 +237,11 @@ void seed_accounts_from_rpc(const std::string& rpc_url,
         if (!vals.is_array()) continue;
         for (size_t i = 0; i < vals.size() && off + i < ext_keys.size(); ++i) {
             if (auto apk = qsol::enc::b58_to_pubkey(ext_keys[off + i])) {
-                if (upsert_from_rpc_val(*apk, vals[i], slot)) seeded++;
+                if (!vals[i].is_object()) {
+                    store.delete_account(*apk);
+                } else if (upsert_from_rpc_val(*apk, vals[i], slot)) {
+                    seeded++;
+                }
             }
         }
     }
@@ -408,7 +426,14 @@ int main(int argc, char** argv) {
             const auto& vals = doc["result"]["value"];
             if (!vals.is_array()) return out;
             for (size_t i = 0; i < vals.size() && i < pks.size(); ++i) {
-                if (!vals[i].is_object()) continue;
+                if (!vals[i].is_object() || vals[i].value("lamports", 0ULL) == 0ULL) {
+                    qsol::AccountRecord tomb;
+                    tomb.pubkey = pks[i];
+                    tomb.lamports = 0;
+                    tomb.slot = slot;
+                    out.push_back(std::move(tomb));
+                    continue;
+                }
                 qsol::AccountRecord r;
                 r.pubkey = pks[i];
                 if (auto ow = qsol::enc::b58_to_pubkey(vals[i].value("owner", ""))) r.owner = *ow;
@@ -489,6 +514,9 @@ int main(int argc, char** argv) {
     acfg.strict_offline = cfg.strict_offline;
     for (const auto& own : cfg.spl_token_owners) {
         if (!own.owner.empty()) acfg.indexed_spl_token_owners.insert(own.owner);
+    }
+    for (const auto& p : cfg.programs) {
+        if (!p.id.empty()) acfg.watched_programs.insert(p.id);
     }
 
     qsol::ApiServer api(acfg, store, runtime);

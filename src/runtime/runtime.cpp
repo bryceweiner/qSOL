@@ -212,8 +212,18 @@ size_t Runtime::flush_dirty_refreshes() {
     }
     for (auto acct : refreshed) {
         acct.provenance = Provenance::ExternalRefreshed;
-        store_.upsert_account(acct, true);
+        if (acct.lamports == 0) {
+            store_.delete_account(acct.pubkey);
+        } else {
+            store_.upsert_account(acct, true);
+        }
         store_.clear_dirty(acct.pubkey);
+        std::vector<AccountUpdateCallback> acbs;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            acbs = account_callbacks_;
+        }
+        for (auto& cb : acbs) cb(acct);
     }
     return refreshed.size();
 }
@@ -381,7 +391,11 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
         }
         for (auto acct : refreshed) {
             acct.provenance = Provenance::ExternalRefreshed;
-            store_.upsert_account(acct, true);
+            if (acct.lamports == 0) {
+                store_.delete_account(acct.pubkey);
+            } else {
+                store_.upsert_account(acct, true);
+            }
             store_.clear_dirty(acct.pubkey);
         }
         // Re-check: if any required dirty account is still missing, refuse silent divergence.
