@@ -24,17 +24,22 @@ language:
 A single unified tool-calling LoRA (and merged GGUF release) fine-tuned on **`Qwen/Qwen3.5-0.8B`** to serve as the plain-English agentic interface for **QwenSOL**, a lightweight consensus-verified Solana developer node.
 
 ## What It Does
-Turns plain-English requests into **verified, GBNF-constrained tool calls** across 50 native Solana tools:
-- **Core node & dynamic onboarding:** slot status, storage headroom (`get_storage_budget`), live program addition (`request_add_program` — asks user for GB cap, atomically updates `qsol.toml`, hot-reloads read/index/decode only), account provenance (`locally-replayed`, `external-refreshed`, `rpc-fallback`, `dirty-skipped`), indexed SPL/Token-2022 balances, tx summaries, event stream, Anchor IDL decoding.
-- **PumpSwap (`pAMMBay6...`):** pools, swaps, anomaly checks, deterministic quotes, LP deposit/withdraw, `extend_account` repair, permissionless creator fee sweeps.
-- **xStocks (Backed Finance Token-2022):** `AAPLx`, `TSLAx`, `NVDAx`, `SPYx`, `CRCLx` — distinguishes raw ledger units vs. `ScaledUiAmountConfig` multiplier, tracks pause/freeze/authority corporate actions.
-- **Raydium (`AMM v4` / `CPMM` / `CLMM` / `Router`):** pool reads, quotes, swaps, CLMM LP actions.
-- **Jupiter (`V6` / `Limit` / `DCA`):** multi-hop route quotes, ExactIn/ExactOut swaps, open orders, limit orders, DCA open/close.
-- **Meteora (`DLMM` / `DAMM v2`):** bin-based & dynamic-fee pools, swaps, LP deposits.
-- **Orca Whirlpool (`whirLbMi...`):** pool reads, quotes, swaps (`swap`/`swap_v2`), concentrated-LP actions.
-- **Kamino Lending (`KLend2g3...`):** markets, reserves, obligations/LTV, liquidation risk detection, deposit/borrow/repay/withdraw (`refresh_oracles`).
-- **Execution safety:** `simulate_tx_plan` (local `qsol_svm` dry-run + error self-repair) and `request_sign_and_send` (opaque `tx_handle` → external policy-gated signer).
-- **Dynamic scope awareness:** reads `Retained program IDs` from system prompt; refuses unconfigured Solana programs (e.g. Drift, Marginfi v2, Marinade, Tensor), disabled profiles, evicted history, or EVM chains with copy-pasteable `qsol.toml` remediation snippets.
+## Toolset (`v1.7.0` — 65 Compact Tools, 100% Non-Admin User Features Across 7 Protocols)
+- **Core, dynamic onboarding & named wallets:** `get_slot_status`, `get_storage_budget`, `request_add_program`, `list_named_wallets`, `rename_named_wallet`, `create_named_wallet` (external signer custody — zero keys in `qsol`/LLM), `draft_wallet_transfer`, `close_empty_token_accounts`, account provenance, SPL/Token-2022 balances, tx summaries, event stream, Anchor IDL decoding.
+- **PumpSwap (`pAMMBay6...`):** pools/swaps/anomalies/quotes/LP/extend/creator-fee + `draft_pumpswap_pool_and_rewards` (`create_pool`, `buy_exact_quote_in`, `claim_cashback`, `claim_token_incentives`, volume accumulators).
+- **xStocks (Backed Token-2022):** `AAPLx`/`TSLAx`/`NVDAx`/`SPYx`/`CRCLx` — `ScaledUiAmountConfig` multiplier, pause/freeze/corporate actions, transfer + `draft_xstock_token_op` (`approve`/`revoke`/`burn`/`close_empty_ata`).
+- **Raydium (`AMM v4`/`CPMM`/`CLMM`/`Router`):** pools/quotes/swaps/CLMM LP + `draft_raydium_pool_and_lp` + `draft_raydium_clmm_limit_order`.
+- **Jupiter (`V6`/`Limit`/`DCA`):** route quotes, swaps, open orders, limit/DCA + `draft_jupiter_account_op` (`close_wsol`/`close_token`/`claim`/`limit_cancel_expired`/`dca_deposit`/`dca_withdraw`).
+- **Meteora (`DLMM`/`DAMM v2`):** pools/quotes/swaps/add_liquidity + `draft_meteora_position_op` (`claim_fee`/`claim_reward`/`rebalance`/`remove_*`/`lock`/`split`/`create_pool`) + `draft_meteora_limit_order`.
+- **Orca Whirlpool (`whirLbMi...`):** pools/quotes/swaps/LP + `draft_orca_advanced` (`two_hop_swap`/`reposition_liquidity`/`lock`/`close`/`create_pool`).
+- **Kamino Lending (`KLend2g3...`):** markets/reserves/obligations/liquidation-risk/deposit/borrow/repay/withdraw + **`draft_kamino_flash_loan`** (atomic borrow→inner txs→repay) + `draft_kamino_advanced` (`repay_and_withdraw`/`liquidate`/`request_elevation_group`/obligation & borrow orders/queued withdrawals/referrer fees).
+- **Execution safety:** `simulate_tx_plan` + `request_sign_and_send` (opaque `tx_handle` → external policy-gated signer).
+
+## Training Data (`v1.7.0`)
+- **`27,788` train / `3,306` disjoint holdout** (`65/65` tools, `0` schema errors, `0` entity/prompt overlap, `10/10` live Anchor IDLs audited, `392` obsolete flash-loan refusal rows dropped, `700` atomic Kamino flash-loan chains added, `platform_balance_max_over_min = 1.20×` across the 7 protocols on `v1.6` cross-platform chains).
+- Ready in `scripts/lora/dataset/{train,eval}_v17_qwen35.jsonl` for the full v1.0 CUDA/ROCm training run (`flash-linear-attention`).
+
+*(Note: local `scripts/lora/out/` exports contain the prior `v1.4` 50-tool alpha baseline.)*
 
 ## Safety Boundary
 - **Zero private keys inside the model or `qsol`.**

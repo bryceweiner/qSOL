@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.7.0",
+  "total_tools": 65,
+  "tools_missing_in_train": [],
+  "dropped_obsolete_flashloan_refusals": 392,
+  "min_tool_calls": 93,
+  "max_tool_calls": 29032,
+  "train_examples": 27788,
+  "eval_holdout_examples": 3306,
+  "train_avg_chars_rendered": 8934,
+  "train_max_approx_tokens": 3839,
+  "eval_avg_chars_rendered": 7821,
+  "entity_overlap_count": 0,
+  "prompt_overlap_count": 0,
+  "schema_validation_errors": 0,
+  "new_v17_tool_counts": {
+    "close_empty_token_accounts": 220,
+    "create_named_wallet": 201,
+    "draft_jupiter_account_op": 420,
+    "draft_kamino_advanced": 560,
+    "draft_kamino_flash_loan": 700,
+    "draft_meteora_limit_order": 171,
+    "draft_meteora_position_op": 389,
+    "draft_orca_advanced": 420,
+    "draft_pumpswap_pool_and_rewards": 420,
+    "draft_raydium_clmm_limit_order": 234,
+    "draft_raydium_pool_and_lp": 286,
+    "draft_wallet_transfer": 789,
+    "draft_xstock_token_op": 360,
+    "list_named_wallets": 1112,
+    "rename_named_wallet": 93
+  },
+  "files": {
+    "train_v17_messages.jsonl": {
+      "bytes": 916353638,
+      "sha256_12": "a3171cbb879a"
+    },
+    "train_v17_qwen35.jsonl": {
+      "bytes": 255720778,
+      "sha256_12": "62da22be693e"
+    },
+    "eval_v17_messages.jsonl": {
+      "bytes": 92785083,
+      "sha256_12": "d251e0aab503"
+    },
+    "eval_v17_qwen35.jsonl": {
+      "bytes": 26718582,
+      "sha256_12": "1e7c8cbfb5a0"
+    }
+  }
+}

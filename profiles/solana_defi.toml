@@ -6,7 +6,8 @@
 name = "solana_defi"
 description = "Purpose-scoped Solana DeFi node retaining Raydium (AMM v4/CPMM/CLMM), Jupiter (V6/Limit/DCA), Meteora (DLMM/DAMM v2), Orca Whirlpool, and Kamino Lending state with policy-gated tx drafting."
 enabled_tools = [
-  "get_slot_status", "get_storage_budget", "get_account_info", "get_token_balances",
+  "get_slot_status", "get_storage_budget", "list_named_wallets", "rename_named_wallet",
+  "get_account_info", "get_token_balances",
   "get_tx_summary", "get_recent_events", "decode_instruction",
   "list_raydium_pools", "get_raydium_pool", "quote_raydium_swap",
   "draft_raydium_swap", "draft_raydium_clmm_lp",
@@ -19,6 +20,7 @@ enabled_tools = [
   "list_kamino_markets", "get_kamino_reserve", "get_kamino_obligation",
   "detect_kamino_liquidation_risk", "draft_kamino_action",
   "simulate_tx_plan", "request_sign_and_send", "request_add_program",
+  "create_named_wallet", "draft_wallet_transfer",
 ]
 
 [[programs]]

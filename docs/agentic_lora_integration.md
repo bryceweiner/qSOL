@@ -101,6 +101,10 @@ Evict `dex_swaps` and `xstock_events` oldest-slot-first inside `enforce_disk_bud
      - Verifies `program_id` is valid base58 and executable on-chain (when online).
      - **Read/index/decode only by default** — never auto-adds `program_id` to `signer_policy.allow_programs`.
      - Atomically rewrites `qsol.toml` (keeping `qsol.toml.bak`), attempts `anchor:idl` PDA fetch when `fetch_idl == true`, and hot-reloads `Runtime` program filters + `Store` per-program disk quota without restarting or hand-editing `.env`/TOML.
+3. **Named Wallet Directory & Transfers (`list_named_wallets`, `rename_named_wallet`, `create_named_wallet`, `draft_wallet_transfer`)**
+   - `qsol` stores **only** `alias <-> pubkey` mappings (SQLite `wallet_aliases` table).
+   - `create_named_wallet(alias, user_confirmed)` forwards keypair generation to the **external signer daemon** (`unix:///run/qsol/signer.sock`) — private keys & seed phrases never enter `qsol` or the LLM.
+   - `draft_wallet_transfer(from_wallet, to_wallet, asset, amount, create_dest_ata_if_missing)` resolves aliases deterministically in C++ and builds an unsigned `SystemProgram::transfer` (SOL) or SPL/Token-2022 `transfer_checked` tx handle (always simulated + policy-gated before external signing).
 
 ### D. Triggered DeltaNet Pipelines & Required Prefill Fixes (`src/llm/llm_engine.cpp`)
 - **REQUIRED FIX (caught during live GGUF eval):** `generate_internal()` and `ingest_verified_event()` currently pass all prompt tokens in a single `llama_batch_get_one(toks.data(), toks.size())` call, which returns `"prefill llama_decode failed"` (and aborts on > 2,048 tokens) whenever `toks.size() > cparams.n_batch` (512). **Chunk prompt decoding in slices of `cparams.n_batch` (512)** so 1,500–3,500 token signature tool prompts run cleanly!
@@ -115,4 +119,18 @@ Evict `dex_swaps` and `xstock_events` oldest-slot-first inside `enforce_disk_bud
   - Merged FP16: `scripts/lora/out/qsol-v14-merged-fp16/`
   - GGUFs (`scripts/lora/out/release-v14/`): `IQ4_XS` (`465 MB`, sha256 `e7eda06e6f48...`, **verified loading on Metal inside `qsol`!**), `Q4_K_M` (`489 MB`, sha256 `f8d7d1074b6f...`), `f16` (`1.4 GB`, sha256 `d2b490416466...`).
   - *(Note: `qsol run` returned `llm_loaded: true` cleanly and hit `Abort trap: 6` on SIGTERM exit — check detached HTTP thread / `LlmEngine` teardown during integration.)*
-- **v1.0 release training (post-integration):** balance `get_storage_budget` boost back down to ~6–8%, train the full `11,300`-example split (plus real anonymized `qsol_svm` traces from EVO-X3 soak) on CUDA/ROCm w/ `flash-linear-attention`, and re-run `eval_qsol_lora.py` across all `1,340` holdout rows inside `qsol` after adding 512-token chunked prefill.
+## 4. Full 7-Protocol Coverage Matrix (Audited Against 10 Live Anchor IDLs)
+
+All **non-admin user-facing instructions** are covered via **65 compact tools** (`schemas/tool_schemas.json` `v1.7.0`). Protocol-authority / admin-only instructions (`admin_*`, `create_config`, `initReserve`, `updateReserveConfig`, `update_fee_config`, `disable`, etc.) are deliberately excluded.
+
+| Protocol | Tools Covering User Features | Excluded Admin-Only |
+|---|---|---|
+| **Core / Wallets / Control Plane** | `get_slot_status`, `get_storage_budget`, `get_account_info`, `get_token_balances`, `get_tx_summary`, `get_recent_events`, `decode_instruction`, `close_empty_token_accounts`, `list_named_wallets`, `rename_named_wallet`, `create_named_wallet`, `draft_wallet_transfer`, `request_add_program`, `simulate_tx_plan`, `request_sign_and_send` | — |
+| **PumpSwap** (`27` ixs) | Pools/swaps/anomalies/quotes/LP/extend/creator-fee + `draft_pumpswap_pool_and_rewards` (`create_pool`, `buy_exact_quote_in`, `claim_cashback`, `claim_token_incentives`, `init/close_volume_accumulator`) | `admin_set_coin_creator`, `admin_update_token_incentives`, `create_config`, `disable`, `update_admin`, `update_fee_config` |
+| **xStocks / Token-2022** | State/multiplier/positions/flows/corporate-actions/transfer + `draft_xstock_token_op` (`approve`, `revoke`, `burn`, `close_empty_ata`) | Issuer-only `scaledUiAmount` updates, `pause`, `freeze`, `permanentDelegate` |
+| **Raydium** (`AMM v4`/`CPMM 14`/`CLMM 34`/`Router`) | Pools/quotes/swaps/CLMM LP + `draft_raydium_pool_and_lp` (`cpmm_*`, `clmm_create_pool`, `clmm_close_position`) + `draft_raydium_clmm_limit_order` (`open`/`increase`/`decrease`/`close`/`settle`) | `create/update_amm_config`, `update_pool_status`, `create_operation_account` |
+| **Jupiter** (`V6 21`/`Limit 9`/`DCA 12`) | Route quotes, ExactIn/Out swaps, open orders, limit create/cancel, DCA open/close + `draft_jupiter_account_op` (`close_wsol`, `close_token`, `claim`, `limit_cancel_expired`, `dca_deposit`, `dca_withdraw`) | `initFee`, `updateFee`, keeper `fillOrder`/`flashFill` |
+| **Meteora** (`DLMM 76`/`DAMM v2 38`) | Pools/quotes/swaps/add_liquidity + `draft_meteora_position_op` (`claim_fee`, `claim_reward`, `rebalance`, `remove_liquidity`, `remove_all_liquidity`, `close/lock/split_position`, `create_pool`) + `draft_meteora_limit_order` (`place`, `cancel`, `close_if_empty`) | `create/close_config`, `update_fees_and_rewards*`, `withdraw_protocol_fee` |
+| **Orca Whirlpool** (`66` ixs) | Pools/quotes/swaps/LP + `draft_orca_advanced` (`two_hop_swap`, `reposition_liquidity`, `lock_position`, `close_position`, `create_pool`) | `initialize_config*`, `set_*_authority`, `set_default_*_fee_rate`, `update_fees_and_rewards` |
+| **Kamino Lending** (`67` ixs) | Markets/reserves/obligations/risk/deposit/borrow/repay/withdraw + **`draft_kamino_flash_loan`** (atomic borrow→inner txs→repay) + `draft_kamino_advanced` (`repay_and_withdraw`, `liquidate`, `request_elevation_group`, `set_obligation_order`, `set_borrow_order`, `enqueue/withdraw_queued`, `cancel_withdraw_ticket`, `withdraw_referrer_fees`) | `init/updateLendingMarket`, `init/updateReserve*`, `initGlobalConfig`, `withdrawProtocolFee` |
+
