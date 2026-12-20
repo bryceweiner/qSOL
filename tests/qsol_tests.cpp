@@ -12,6 +12,9 @@
 
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "api/api_server.hpp"
 #include "consensus/consensus.hpp"
@@ -1051,6 +1054,420 @@ void test_account_coherency_and_tombstoning() {
     g_passed++;
 }
 
+void make_self_signed_tls_ctx(SSL_CTX*& ctx_out) {
+    ctx_out = SSL_CTX_new(TLS_server_method());
+    CHECK(ctx_out != nullptr);
+    EVP_PKEY* pkey = nullptr;
+    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    CHECK(kctx != nullptr);
+    CHECK(EVP_PKEY_keygen_init(kctx) == 1);
+    CHECK(EVP_PKEY_CTX_set_rsa_keygen_bits(kctx, 2048) == 1);
+    CHECK(EVP_PKEY_keygen(kctx, &pkey) == 1);
+    EVP_PKEY_CTX_free(kctx);
+
+    X509* cert = X509_new();
+    CHECK(cert != nullptr);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    X509_gmtime_adj(X509_get_notBefore(cert), 0);
+    X509_gmtime_adj(X509_get_notAfter(cert), 3600);
+    X509_set_pubkey(cert, pkey);
+    X509_NAME* name = X509_NAME_new();
+    CHECK(name != nullptr);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                               reinterpret_cast<const unsigned char*>("127.0.0.1"), -1, -1, 0);
+    CHECK(X509_set_subject_name(cert, name) == 1);
+    CHECK(X509_set_issuer_name(cert, name) == 1);
+    X509_NAME_free(name);
+    CHECK(X509_sign(cert, pkey, EVP_sha256()) > 0);
+    CHECK(SSL_CTX_use_certificate(ctx_out, cert) == 1);
+    CHECK(SSL_CTX_use_PrivateKey(ctx_out, pkey) == 1);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
+}
+
+void test_security_and_audit_regressions() {
+    // 1. Strict base58 / base64 / chunked encoding validation.
+    CHECK(!qsol::enc::from_base58("11111111111111111111111111111111 evil").has_value());
+    CHECK(qsol::enc::b58_to_pubkey("  11111111111111111111111111111111  ").has_value());
+    CHECK(!qsol::enc::from_base64("AA==junk").has_value());
+    CHECK(!qsol::enc::from_base64("A===").has_value());
+    CHECK(!qsol::enc::from_base64("A").has_value());
+    CHECK(qsol::enc::from_base64("AA==").has_value());
+    std::string ch_out;
+    CHECK(!qsol::http::decode_chunked_body("g\r\nabc\r\n0\r\n\r\n", ch_out));
+    CHECK(!qsol::http::decode_chunked_body("3\r\nabcXX0\r\n\r\n", ch_out));
+
+    // 2. TLS MITM rejection: untrusted self-signed cert MUST fail on both http_client & RelayClientSource.
+    SSL_CTX* sctx = nullptr;
+    make_self_signed_tls_ctx(sctx);
+    int tlfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(tlfd >= 0);
+    int one = 1;
+    setsockopt(tlfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in taddr{};
+    taddr.sin_family = AF_INET;
+    taddr.sin_port = htons(0);
+    inet_pton(AF_INET, "127.0.0.1", &taddr.sin_addr);
+    CHECK(::bind(tlfd, reinterpret_cast<sockaddr*>(&taddr), sizeof(taddr)) == 0);
+    CHECK(::listen(tlfd, 4) == 0);
+    socklen_t talen = sizeof(taddr);
+    CHECK(::getsockname(tlfd, reinterpret_cast<sockaddr*>(&taddr), &talen) == 0);
+    uint16_t tls_port = ntohs(taddr.sin_port);
+    std::atomic<bool> tstop{false};
+    std::thread tsrv([&]() {
+        while (!tstop.load()) {
+            int cfd = ::accept(tlfd, nullptr, nullptr);
+            if (cfd < 0) break;
+            SSL* ssl = SSL_new(sctx);
+            SSL_set_fd(ssl, cfd);
+            SSL_accept(ssl); // Client must reject untrusted cert during handshake.
+            SSL_free(ssl);
+            ::close(cfd);
+        }
+    });
+    auto bad_tls = qsol::http::post_json("https://127.0.0.1:" + std::to_string(tls_port) + "/", "{}", 5);
+    CHECK(!bad_tls.ok && bad_tls.error.find("TLS") != std::string::npos);
+
+    qsol::RelayClientSource::Options ropts;
+    ropts.url = "tls://127.0.0.1:" + std::to_string(tls_port);
+    ropts.auto_reconnect = false;
+    qsol::RelayClientSource rsrc(ropts);
+    std::string rerr;
+    CHECK(!rsrc.run([](const qsol::FinalizedTxBundle&) {}, [](const qsol::DirtyWriteAlert&) {}, &rerr));
+    tstop.store(true);
+    ::shutdown(tlfd, SHUT_RDWR);
+    ::close(tlfd);
+    tsrv.join();
+    SSL_CTX_free(sctx);
+
+    // Malformed relay URL port must fail cleanly without throwing.
+    qsol::RelayClientSource::Options bad_url;
+    bad_url.url = "tls://127.0.0.1:notaport";
+    bad_url.auto_reconnect = false;
+    qsol::RelayClientSource bad_rsrc(bad_url);
+    CHECK(!bad_rsrc.run([](const qsol::FinalizedTxBundle&) {}, [](const qsol::DirtyWriteAlert&) {}, &rerr));
+
+    // 3. HTTP/1.1 connection pool reuse: 3 calls must reuse 1 accepted TCP socket.
+    int plfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(plfd >= 0);
+    setsockopt(plfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in paddr{};
+    paddr.sin_family = AF_INET;
+    paddr.sin_port = htons(0);
+    inet_pton(AF_INET, "127.0.0.1", &paddr.sin_addr);
+    CHECK(::bind(plfd, reinterpret_cast<sockaddr*>(&paddr), sizeof(paddr)) == 0);
+    CHECK(::listen(plfd, 8) == 0);
+    socklen_t palen = sizeof(paddr);
+    CHECK(::getsockname(plfd, reinterpret_cast<sockaddr*>(&paddr), &palen) == 0);
+    uint16_t pool_port = ntohs(paddr.sin_port);
+    std::atomic<int> accepted_count{0};
+    std::atomic<bool> pstop{false};
+    std::atomic<int> active_pcfd{-1};
+    std::thread psrv([&]() {
+        while (!pstop.load()) {
+            int cfd = ::accept(plfd, nullptr, nullptr);
+            if (cfd < 0) break;
+            active_pcfd.store(cfd);
+            accepted_count.fetch_add(1);
+            for (int r = 0; r < 3 && !pstop.load(); ++r) {
+                std::string raw;
+                char b[4096];
+                size_t he = std::string::npos;
+                size_t cl = 0;
+                while (true) {
+                    ssize_t n = ::recv(cfd, b, sizeof(b), 0);
+                    if (n <= 0) { raw.clear(); break; }
+                    raw.append(b, static_cast<size_t>(n));
+                    if (he == std::string::npos) {
+                        he = raw.find("\r\n\r\n");
+                        if (he != std::string::npos) {
+                            auto p = raw.find("Content-Length:");
+                            if (p != std::string::npos) cl = std::stoull(raw.substr(p + 15));
+                        }
+                    }
+                    if (he != std::string::npos && raw.size() >= he + 4 + cl) break;
+                }
+                if (raw.empty() || he == std::string::npos) break;
+                std::string resp = R"({"jsonrpc":"2.0","id":1,"result":"ok"})";
+                std::string conn_hdr = (r == 2) ? "close" : "keep-alive";
+                std::string hr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                 std::to_string(resp.size()) + "\r\nConnection: " + conn_hdr + "\r\n\r\n" + resp;
+                ::send(cfd, hr.data(), hr.size(), 0);
+            }
+            active_pcfd.store(-1);
+            ::close(cfd);
+        }
+    });
+    std::string purl = "http://127.0.0.1:" + std::to_string(pool_port) + "/";
+    for (int i = 0; i < 3; ++i) {
+        auto pr = qsol::http::post_json(purl, R"({"jsonrpc":"2.0","id":1,"method":"getHealth"})", 5);
+        CHECK(pr.ok);
+    }
+    CHECK(accepted_count.load() == 1);
+    pstop.store(true);
+    int pcfd = active_pcfd.load();
+    if (pcfd >= 0) ::shutdown(pcfd, SHUT_RDWR);
+    ::shutdown(plfd, SHUT_RDWR);
+    ::close(plfd);
+    psrv.join();
+
+    // 4. Consensus & DoS bounds: SlotGapDetector cap + duplicate/identity BLS validation.
+    qsol::consensus::SlotGapDetector gd;
+    CHECK(gd.observe(100).empty());
+    auto huge_gap = gd.observe(10000100);
+    CHECK(huge_gap.size() == 1024);
+    CHECK(gd.total_gaps() == 9999999ULL);
+
+    qsol::consensus::EpochBlsRegistry reg;
+    std::string cerr;
+    std::array<uint8_t, 32> ikm1{};
+    ikm1[0] = 0x42;
+    auto pk1 = *qsol::consensus::bls_sk_to_pk_g1(ikm1);
+    std::string pk1_hex = qsol::enc::to_hex(pk1.data(), 48);
+    // Reject duplicate validator pubkey in load_from_json.
+    CHECK(!reg.load_from_json(json{
+        {"epoch", 1},
+        {"validators", json::array({
+            {{"bls_pubkey_hex", pk1_hex}, {"stake", 10}},
+            {{"bls_pubkey_hex", pk1_hex}, {"stake", 10}},
+        })},
+    }.dump(), &cerr));
+    // Reject compressed identity point (0xc0 followed by zeros).
+    std::vector<uint8_t> inf_g1(48, 0);
+    inf_g1[0] = 0xC0;
+    CHECK(!reg.load_from_json(json{
+        {"epoch", 1},
+        {"validators", json::array({{{"bls_pubkey_hex", qsol::enc::to_hex(inf_g1.data(), 48)}, {"stake", 10}}})},
+    }.dump(), &cerr));
+    // Reject duplicate rank in load_from_vat_rank_map_json.
+    std::array<uint8_t, 32> ikm2{};
+    ikm2[0] = 0x43;
+    auto pk2 = *qsol::consensus::bls_sk_to_pk_g1(ikm2);
+    CHECK(!reg.load_from_vat_rank_map_json(json{
+        {"result", {{"epoch", 1}, {"validators", json::array({
+            {{"rank", 0}, {"stake", 10}, {"blsPubkeyCompressed", qsol::enc::to_base58(pk1.data(), 48)}},
+            {{"rank", 0}, {"stake", 10}, {"blsPubkeyCompressed", qsol::enc::to_base58(pk2.data(), 48)}},
+        })}}},
+    }.dump(), &cerr));
+
+    // 5. FFI safety: adversarial bytes must return nullptr + error string cleanly without abort/panic.
+    const uint8_t junk[] = {0xFF, 0x00, 0xDE, 0xAD};
+    char* ferr = nullptr;
+    CHECK(qsol_svm_parse_tx_json(junk, sizeof(junk), nullptr, nullptr, &ferr) == nullptr);
+    qsol_svm_free_str(ferr);
+    ferr = nullptr;
+    CHECK(qsol_shred_parse_json(junk, sizeof(junk), &ferr) == nullptr);
+    qsol_svm_free_str(ferr);
+    ferr = nullptr;
+    CHECK(qsol_fec_recover_json("{bad", &ferr) == nullptr);
+    qsol_svm_free_str(ferr);
+    ferr = nullptr;
+    CHECK(qsol_decode_block_component_json(junk, sizeof(junk), &ferr) == nullptr);
+    qsol_svm_free_str(ferr);
+
+    // 6. Store corrupted meta guard + API security/parity regressions.
+    auto tmp = fs::temp_directory_path() / "qsol_test_sec_audit";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    std::string err;
+    CHECK(store.open(scfg, &err));
+    CHECK(store.set_meta("latest_slot", "not-a-number"));
+    CHECK(store.set_meta("block_height", "corrupt"));
+    auto cst = store.stats();
+    CHECK(cst.latest_slot == 0 && cst.block_height == 0);
+    CHECK(store.set_meta("latest_slot", "600"));
+    CHECK(store.set_meta("block_height", "600"));
+
+    // Seed 1 local tx + 1 mint ATA so online proxy tests prove zero split-brain masking.
+    auto wallet_pk = *qsol::enc::b58_to_pubkey("29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    std::string wallet_b58 = qsol::enc::pubkey_to_b58(wallet_pk);
+    qsol::Pubkey mint_pk{}, ata_mint_ghost{};
+    mint_pk[0] = 0x77;
+    ata_mint_ghost[0] = 0x88;
+    qsol::AccountRecord ghost_m;
+    ghost_m.pubkey = ata_mint_ghost;
+    ghost_m.owner = qsol::Store::spl_token_2022_program_id();
+    ghost_m.lamports = 767350ULL;
+    ghost_m.slot = 500;
+    ghost_m.data.assign(165, 0);
+    std::memcpy(ghost_m.data.data(), mint_pk.data(), 32);
+    std::memcpy(ghost_m.data.data() + 32, wallet_pk.data(), 32);
+    CHECK(store.upsert_account(ghost_m, false));
+
+    qsol::Signature64 lsig{};
+    lsig[0] = 0x55;
+    std::string lsig_b58 = qsol::enc::sig_to_b58(lsig);
+    qsol::TxRecord ltx;
+    ltx.signature = lsig;
+    ltx.slot = 550;
+    ltx.account_keys = {wallet_pk};
+    ltx.succeeded = true;
+    ltx.error_json = "null";
+    ltx.logs_json = "[]";
+    CHECK(store.put_transaction(ltx));
+
+    // Loopback mock upstream for isBlockhashValid, getSignaturesForAddress, getTransaction, getProgramAccounts, mint close, huge acct.
+    int mlfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(mlfd >= 0);
+    setsockopt(mlfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in maddr{};
+    maddr.sin_family = AF_INET;
+    maddr.sin_port = htons(0);
+    inet_pton(AF_INET, "127.0.0.1", &maddr.sin_addr);
+    CHECK(::bind(mlfd, reinterpret_cast<sockaddr*>(&maddr), sizeof(maddr)) == 0);
+    CHECK(::listen(mlfd, 8) == 0);
+    socklen_t malen = sizeof(maddr);
+    CHECK(::getsockname(mlfd, reinterpret_cast<sockaddr*>(&maddr), &malen) == 0);
+    uint16_t mport = ntohs(maddr.sin_port);
+    std::atomic<bool> mstop{false};
+    std::atomic<int> mstatus{200};
+    std::string huge_b64 = qsol::enc::to_base64(std::vector<uint8_t>(300 * 1024, 0x41).data(), 300 * 1024);
+    std::thread msrv([&]() {
+        while (!mstop.load()) {
+            int cfd = ::accept(mlfd, nullptr, nullptr);
+            if (cfd < 0) break;
+            std::string raw;
+            char b[4096];
+            size_t he = std::string::npos;
+            size_t cl = 0;
+            while (true) {
+                ssize_t n = ::recv(cfd, b, sizeof(b), 0);
+                if (n <= 0) break;
+                raw.append(b, static_cast<size_t>(n));
+                if (he == std::string::npos) {
+                    he = raw.find("\r\n\r\n");
+                    if (he != std::string::npos) {
+                        auto p = raw.find("Content-Length:");
+                        if (p == std::string::npos) p = raw.find("content-length:");
+                        if (p != std::string::npos) cl = std::stoull(raw.substr(p + 15));
+                    }
+                }
+                if (he != std::string::npos && raw.size() >= he + 4 + cl) break;
+            }
+            if (he == std::string::npos) { ::close(cfd); continue; }
+            auto req = json::parse(raw.substr(he + 4, cl), nullptr, false);
+            int st = mstatus.load();
+            std::string body;
+            if (st != 200) {
+                body = R"({"error":"down"})";
+            } else {
+                std::string m = req.value("method", "");
+                json id = req.contains("id") ? req["id"] : json(1);
+                if (m == "isBlockhashValid") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"context", {{"slot", 600}}}, {"value", false}}}}.dump();
+                } else if (m == "getSignaturesForAddress") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", json::array({{{"signature", "UPSTREAM_SIG_1"}, {"slot", 600}}})}}.dump();
+                } else if (m == "getTransaction") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"slot", 550}, {"blockTime", 1700000000}, {"meta", {{"preBalances", json::array({100})}, {"postBalances", json::array({95})}}}}}}.dump();
+                } else if (m == "getProgramAccounts") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", json::array({{{"pubkey", "GPA_UPSTREAM"}}})}}.dump();
+                } else if (m == "getTokenAccountsByOwner") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"context", {{"slot", 600}}}, {"value", json::array()}}}}.dump();
+                } else if (m == "getAccountInfo") {
+                    body = json{{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"context", {{"slot", 600}}},
+                                {"value", {{"lamports", 999999}, {"owner", "11111111111111111111111111111111"},
+                                           {"executable", false}, {"rentEpoch", 0},
+                                           {"data", json::array({huge_b64, "base64"})}}}}}}.dump();
+                }
+            }
+            std::string hr = "HTTP/1.1 " + std::to_string(st) + " OK\r\nContent-Type: application/json\r\n"
+                             "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            ::send(cfd, hr.data(), hr.size(), 0);
+            ::close(cfd);
+        }
+    });
+
+    qsol::consensus::EpochBlsRegistry bls;
+    qsol::Runtime rt(store, bls, {});
+    CHECK(rt.init(&err));
+    qsol::ApiServerConfig acfg;
+    acfg.rpc_listen = "127.0.0.1:0";
+    acfg.ws_listen = "127.0.0.1:0";
+    acfg.http_listen = "127.0.0.1:0";
+    acfg.rpc_fallback = "http://127.0.0.1:" + std::to_string(mport);
+    acfg.auth_token = "s3cr3t-tok";
+    qsol::ApiServer api(acfg, store, rt);
+    CHECK(api.start(&err));
+
+    std::vector<std::pair<std::string, std::string>> bad_h = {{"authorization", "Bearer s3cr3t-toX"}};
+    std::vector<std::pair<std::string, std::string>> good_h = {{"authorization", "Bearer s3cr3t-tok"}};
+    std::vector<std::pair<std::string, std::string>> rh;
+    int sc = 0;
+
+    // Constant-time auth gate rejects wrong token with 401.
+    api.handle_rpc_json(R"({"jsonrpc":"2.0","id":1,"method":"getHealth"})", bad_h, "127.0.0.1", sc, rh);
+    CHECK(sc == 401);
+
+    // isBlockhashValid respects lastValidBlockHeight expiry.
+    api.record_blockhash("EXPIRED_BH", 500, 400);
+    api.record_blockhash("LIVE_BH", 700, 600);
+    auto bh_exp = json::parse(api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":1,"method":"isBlockhashValid","params":["EXPIRED_BH"]})", good_h, "127.0.0.1", sc, rh));
+    CHECK(sc == 200 && bh_exp["result"]["value"] == false);
+    auto bh_live = json::parse(api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":2,"method":"isBlockhashValid","params":["LIVE_BH"]})", good_h, "127.0.0.1", sc, rh));
+    CHECK(sc == 200 && bh_live["result"]["value"] == true);
+
+    // getSignaturesForAddress & getTransaction & getProgramAccounts proxy online (no local masking / stripped rows).
+    auto gsfa = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "getSignaturesForAddress"}, {"params", json::array({wallet_b58})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gsfa["result"][0]["signature"] == "UPSTREAM_SIG_1");
+
+    auto gtx = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "getTransaction"}, {"params", json::array({lsig_b58, {{"encoding", "base64"}}})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gtx["result"].contains("blockTime") && gtx["result"]["meta"].contains("preBalances"));
+
+    auto gpa = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 5}, {"method", "getProgramAccounts"}, {"params", json::array({"11111111111111111111111111111111"})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gpa["result"][0]["pubkey"] == "GPA_UPSTREAM");
+
+    // getTokenAccountsByOwner filtered by mint evicts closed ATA from SQLite.
+    auto gtm = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 6}, {"method", "getTokenAccountsByOwner"},
+             {"params", json::array({wallet_b58, {{"mint", qsol::enc::pubkey_to_b58(mint_pk)}}, {{"encoding", "base64"}}})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gtm["result"]["value"].empty());
+    CHECK(!store.get_account(ata_mint_ghost).has_value());
+
+    // Huge external account (>256 KiB) is returned cleanly without bloating pinned accounts_live.
+    qsol::Pubkey huge_pk{};
+    huge_pk[0] = 0x99;
+    auto gh = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 7}, {"method", "getAccountInfo"},
+             {"params", json::array({qsol::enc::pubkey_to_b58(huge_pk), {{"encoding", "base64"}}})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gh["result"]["value"]["lamports"] == 999999);
+    CHECK(!store.get_account(huge_pk).has_value());
+
+    // Upstream failure on getTransaction fails closed (-32005), never returns stripped local row.
+    mstatus.store(503);
+    auto gtx_err = json::parse(api.handle_rpc_json(
+        json{{"jsonrpc", "2.0"}, {"id", 8}, {"method", "getTransaction"}, {"params", json::array({lsig_b58, {{"encoding", "base64"}}})}}.dump(),
+        good_h, "127.0.0.1", sc, rh));
+    CHECK(gtx_err["error"]["code"] == -32005);
+
+    // Clean shutdown under an open idle HTTP keep-alive connection must return promptly without hanging.
+    int idle_fd = connect_local(api.rpc_port());
+    CHECK(idle_fd >= 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    api.stop();
+    ::close(idle_fd);
+
+    mstop.store(true);
+    ::shutdown(mlfd, SHUT_RDWR);
+    ::close(mlfd);
+    msrv.join();
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
 } // namespace
 
 int main() {
@@ -1061,6 +1478,7 @@ int main() {
     test_dirty_refresh_and_strict_offline();
     test_http_keepalive_ws_pong_and_blockhash_ring();
     test_account_coherency_and_tombstoning();
+    test_security_and_audit_regressions();
     std::cout << "ALL " << g_passed << " QwenSOL test suites PASSED\n";
     return 0;
 }

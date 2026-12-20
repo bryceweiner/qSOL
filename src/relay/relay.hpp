@@ -29,6 +29,7 @@ struct RelayClientSub {
     std::unordered_set<std::string> program_ids;
     std::unordered_set<std::string> watched_accounts;
     std::mutex q_mu;
+    std::mutex io_mu;
     std::condition_variable q_cv;
     std::deque<std::string> out_q;
     std::thread writer_thread;

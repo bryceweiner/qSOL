@@ -429,6 +429,50 @@ size_t Store::delete_stale_token_accounts(
     return deleted;
 }
 
+size_t Store::delete_stale_token_accounts_by_mint(
+    const Pubkey& owner,
+    const Pubkey& mint,
+    const std::vector<Pubkey>& keep_pubkeys
+) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!db_) return 0;
+    std::vector<Pubkey> existing;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql =
+        "SELECT pubkey, data FROM accounts_live WHERE token_owner=?1;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_blob(stmt, 1, owner.data(), 32, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        auto data = read_blob(stmt, 1);
+        if (data.size() >= 32 && std::memcmp(data.data(), mint.data(), 32) == 0) {
+            existing.push_back(read_pubkey(stmt, 0));
+        }
+    }
+    sqlite3_finalize(stmt);
+
+    size_t deleted = 0;
+    for (const auto& pk : existing) {
+        bool keep = false;
+        for (const auto& k : keep_pubkeys) {
+            if (k == pk) { keep = true; break; }
+        }
+        if (keep) continue;
+        sqlite3_stmt* del = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &del, nullptr) == SQLITE_OK) {
+            sqlite3_bind_blob(del, 1, pk.data(), 32, SQLITE_TRANSIENT);
+            if (sqlite3_step(del) == SQLITE_DONE) deleted++;
+            sqlite3_finalize(del);
+        }
+        sqlite3_stmt* dd = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dd, nullptr) == SQLITE_OK) {
+            sqlite3_bind_blob(dd, 1, pk.data(), 32, SQLITE_TRANSIENT);
+            sqlite3_step(dd);
+            sqlite3_finalize(dd);
+        }
+    }
+    return deleted;
+}
+
 std::optional<AccountRecord> Store::get_account(const Pubkey& pubkey) const {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return std::nullopt;
@@ -884,9 +928,13 @@ StoreStats Store::stats() const {
         return v;
     };
     auto ls = get_m("latest_slot");
-    if (!ls.empty()) s.latest_slot = std::stoull(ls);
+    if (!ls.empty()) {
+        try { s.latest_slot = std::stoull(ls); } catch (...) {}
+    }
     auto bh = get_m("block_height");
-    if (!bh.empty()) s.block_height = std::stoull(bh);
+    if (!bh.empty()) {
+        try { s.block_height = std::stoull(bh); } catch (...) {}
+    }
     s.latest_blockhash = get_m("latest_blockhash");
     return s;
 }

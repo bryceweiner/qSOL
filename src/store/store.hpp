@@ -82,6 +82,11 @@ public:
         const Pubkey& program_id,
         const std::vector<Pubkey>& keep_pubkeys
     );
+    size_t delete_stale_token_accounts_by_mint(
+        const Pubkey& owner,
+        const Pubkey& mint,
+        const std::vector<Pubkey>& keep_pubkeys
+    );
     std::optional<AccountRecord> get_account(const Pubkey& pubkey) const;
     std::vector<AccountRecord> get_accounts(const std::vector<Pubkey>& pubkeys) const;
     std::vector<AccountRecord> get_program_accounts(const Pubkey& program_id, size_t limit = 10000) const;

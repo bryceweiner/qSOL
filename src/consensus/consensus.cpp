@@ -5,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 
 #include <blst.h>
 #include <nlohmann/json.hpp>
@@ -279,8 +280,11 @@ std::optional<BlsSigG2> bls_aggregate_g2(const std::vector<BlsSigG2>& sigs) {
 void EpochBlsRegistry::set_epoch(uint64_t epoch, std::vector<ValidatorBlsEntry> validators) {
     epoch_ = epoch;
     validators_ = std::move(validators);
-    total_stake_ = 0;
-    for (const auto& v : validators_) total_stake_ += v.stake;
+    unsigned __int128 sum = 0;
+    for (const auto& v : validators_) {
+        sum += v.stake;
+    }
+    total_stake_ = (sum > UINT64_MAX) ? UINT64_MAX : static_cast<uint64_t>(sum);
 }
 
 VerifyResult EpochBlsRegistry::verify_aggregate(
@@ -306,7 +310,7 @@ VerifyResult EpochBlsRegistry::verify_aggregate(
 
     blst_p1 agg_pk{};
     bool has_pk = false;
-    uint64_t stake_sum = 0;
+    unsigned __int128 stake_sum = 0;
 
     for (size_t i = 0; i < validators_.size(); ++i) {
         if (!bitmap_bit(bitmap, i)) continue;
@@ -314,8 +318,8 @@ VerifyResult EpochBlsRegistry::verify_aggregate(
         if (blst_p1_uncompress(&pk_aff, validators_[i].bls_pubkey.data()) != BLST_SUCCESS) {
             return {false, std::string(label) + ": invalid validator G1 pubkey"};
         }
-        if (!blst_p1_affine_in_g1(&pk_aff)) {
-            return {false, std::string(label) + ": validator pubkey not in G1 subgroup"};
+        if (!blst_p1_affine_in_g1(&pk_aff) || blst_p1_affine_is_inf(&pk_aff)) {
+            return {false, std::string(label) + ": validator pubkey invalid or identity"};
         }
         if (!has_pk) {
             blst_p1_from_affine(&agg_pk, &pk_aff);
@@ -330,7 +334,7 @@ VerifyResult EpochBlsRegistry::verify_aggregate(
         return {false, std::string(label) + ": zero participating validators"};
     }
     // Check stake_sum * denom >= total_stake * num without overflow using __uint128_t.
-    unsigned __int128 lhs = static_cast<unsigned __int128>(stake_sum) * min_stake_denominator;
+    unsigned __int128 lhs = stake_sum * min_stake_denominator;
     unsigned __int128 rhs = static_cast<unsigned __int128>(total_stake_) * min_stake_numerator;
     if (lhs < rhs) {
         return {false, std::string(label) + ": insufficient stake weight"};
@@ -338,6 +342,9 @@ VerifyResult EpochBlsRegistry::verify_aggregate(
 
     blst_p1_affine agg_pk_aff{};
     blst_p1_to_affine(&agg_pk_aff, &agg_pk);
+    if (blst_p1_affine_is_inf(&agg_pk_aff)) {
+        return {false, std::string(label) + ": aggregated validator pubkey is identity"};
+    }
 
     blst_p2_affine sig_aff{};
     if (blst_p2_uncompress(&sig_aff, agg_sig.data()) != BLST_SUCCESS) {
@@ -372,15 +379,37 @@ bool EpochBlsRegistry::load_from_json(const std::string& json_text, std::string*
     }
     uint64_t epoch = doc.value("epoch", 0ULL);
     std::vector<ValidatorBlsEntry> entries;
+    std::unordered_set<std::string> seen_pks;
+    unsigned __int128 stake_acc = 0;
     for (const auto& item : doc["validators"]) {
-        auto pk_bytes = enc::from_hex(item.value("bls_pubkey_hex", ""));
+        if (!item.is_object()) {
+            if (err_out) *err_out = "validator entry must be an object";
+            return false;
+        }
+        std::string pk_hex = item.value("bls_pubkey_hex", "");
+        auto pk_bytes = enc::from_hex(pk_hex);
         if (!pk_bytes || pk_bytes->size() != 48) {
             if (err_out) *err_out = "invalid 48-byte bls_pubkey_hex entry";
+            return false;
+        }
+        blst_p1_affine pk_aff{};
+        if (blst_p1_uncompress(&pk_aff, pk_bytes->data()) != BLST_SUCCESS ||
+            !blst_p1_affine_in_g1(&pk_aff) || blst_p1_affine_is_inf(&pk_aff)) {
+            if (err_out) *err_out = "validator bls_pubkey_hex is not a valid non-identity G1 point";
+            return false;
+        }
+        if (!seen_pks.insert(enc::to_hex(pk_bytes->data(), 48)).second) {
+            if (err_out) *err_out = "duplicate validator BLS pubkey in registry";
             return false;
         }
         ValidatorBlsEntry e;
         std::memcpy(e.bls_pubkey.data(), pk_bytes->data(), 48);
         e.stake = item.value("stake", 0ULL);
+        stake_acc += e.stake;
+        if (stake_acc > UINT64_MAX) {
+            if (err_out) *err_out = "total validator stake overflows uint64";
+            return false;
+        }
         if (item.contains("node_pubkey") && item["node_pubkey"].is_string()) {
             if (auto np = enc::b58_to_pubkey(item["node_pubkey"].get<std::string>())) e.node_pubkey = *np;
         }
@@ -412,6 +441,9 @@ bool EpochBlsRegistry::load_from_vat_rank_map_json(const std::string& rpc_json, 
         ValidatorBlsEntry entry;
     };
     std::vector<RankedEntry> ranked;
+    std::unordered_set<uint64_t> seen_ranks;
+    std::unordered_set<std::string> seen_pks;
+    unsigned __int128 stake_acc = 0;
     ranked.reserve((*val)["validators"].size());
     for (const auto& item : (*val)["validators"]) {
         if (!item.is_object()) continue;
@@ -421,10 +453,29 @@ bool EpochBlsRegistry::load_from_vat_rank_map_json(const std::string& rpc_json, 
             if (err_out) *err_out = "invalid 48-byte base58 blsPubkeyCompressed entry";
             return false;
         }
+        blst_p1_affine pk_aff{};
+        if (blst_p1_uncompress(&pk_aff, pk_bytes->data()) != BLST_SUCCESS ||
+            !blst_p1_affine_in_g1(&pk_aff) || blst_p1_affine_is_inf(&pk_aff)) {
+            if (err_out) *err_out = "validator blsPubkeyCompressed is not a valid non-identity G1 point";
+            return false;
+        }
+        if (!seen_pks.insert(enc::to_hex(pk_bytes->data(), 48)).second) {
+            if (err_out) *err_out = "duplicate validator blsPubkeyCompressed in rank map";
+            return false;
+        }
         RankedEntry re;
         re.rank = item.value("rank", static_cast<uint64_t>(ranked.size()));
+        if (!seen_ranks.insert(re.rank).second) {
+            if (err_out) *err_out = "duplicate validator rank in rank map";
+            return false;
+        }
         std::memcpy(re.entry.bls_pubkey.data(), pk_bytes->data(), 48);
         re.entry.stake = item.value("stake", 0ULL);
+        stake_acc += re.entry.stake;
+        if (stake_acc > UINT64_MAX) {
+            if (err_out) *err_out = "total validator stake overflows uint64";
+            return false;
+        }
         if (item.contains("nodePubkey") && item["nodePubkey"].is_string()) {
             if (auto np = enc::b58_to_pubkey(item["nodePubkey"].get<std::string>())) {
                 re.entry.node_pubkey = *np;
@@ -511,10 +562,14 @@ std::vector<uint64_t> SlotGapDetector::observe(uint64_t slot) {
     if (slot <= *last_slot_) {
         return missing;
     }
-    for (uint64_t s = *last_slot_ + 1; s < slot; ++s) {
-        missing.push_back(s);
+    uint64_t gap = slot - *last_slot_ - 1;
+    static constexpr uint64_t kMaxReturnedGapEntries = 1024;
+    uint64_t emit = std::min<uint64_t>(gap, kMaxReturnedGapEntries);
+    missing.reserve(static_cast<size_t>(emit));
+    for (uint64_t i = 0; i < emit; ++i) {
+        missing.push_back(*last_slot_ + 1 + i);
     }
-    total_gaps_ += missing.size();
+    total_gaps_ += gap;
     last_slot_ = slot;
     return missing;
 }

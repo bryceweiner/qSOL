@@ -81,9 +81,17 @@ std::optional<std::vector<uint8_t>> from_base64(std::string_view b64) {
     out.reserve((b64.size() / 4) * 3);
     uint32_t buf = 0;
     int bits = 0;
+    int pad = 0;
+    size_t non_ws = 0;
     for (char ch : b64) {
         if (ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t') continue;
-        if (ch == '=') break;
+        ++non_ws;
+        if (ch == '=') {
+            ++pad;
+            if (pad > 2) return std::nullopt;
+            continue;
+        }
+        if (pad > 0) return std::nullopt; // Reject non-padding chars after '='.
         int8_t v = map[static_cast<uint8_t>(ch)];
         if (v < 0) return std::nullopt;
         buf = (buf << 6) | static_cast<uint32_t>(v);
@@ -93,6 +101,8 @@ std::optional<std::vector<uint8_t>> from_base64(std::string_view b64) {
             out.push_back(static_cast<uint8_t>((buf >> bits) & 0xFF));
         }
     }
+    if (non_ws % 4 == 1) return std::nullopt;
+    if (pad > 0 && non_ws % 4 != 0) return std::nullopt;
     return out;
 }
 
@@ -129,7 +139,14 @@ std::optional<std::vector<uint8_t>> from_base58(std::string_view b58) {
     std::vector<uint8_t> b256(((b58.size() - i) * 733) / 1000 + 1, 0);
     size_t length = 0;
     for (; i < b58.size(); ++i) {
-        if (b58[i] == ' ' || b58[i] == '\t') break;
+        if (b58[i] == ' ' || b58[i] == '\t') {
+            for (size_t k = i; k < b58.size(); ++k) {
+                if (b58[k] != ' ' && b58[k] != '\t' && b58[k] != '\r' && b58[k] != '\n') {
+                    return std::nullopt; // Reject trailing garbage after whitespace.
+                }
+            }
+            break;
+        }
         int carry = map[static_cast<uint8_t>(b58[i])];
         if (carry < 0) return std::nullopt;
         size_t j = 0;

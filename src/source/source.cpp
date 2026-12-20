@@ -1,17 +1,22 @@
 #include "source/source.hpp"
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <thread>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include "core/encoding.hpp"
 #include "core/log.hpp"
@@ -24,8 +29,13 @@ namespace {
 
 bool write_all_fd(int fd, const void* buf, size_t len) {
     const auto* p = static_cast<const uint8_t*>(buf);
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
     while (len > 0) {
-        ssize_t n = ::send(fd, p, len, 0);
+        ssize_t n = ::send(fd, p, len, flags);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
@@ -37,11 +47,19 @@ bool read_all_fd(int fd, void* buf, size_t len) {
     auto* p = static_cast<uint8_t*>(buf);
     while (len > 0) {
         ssize_t n = ::recv(fd, p, len, 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
     }
     return true;
+}
+
+bool is_ip_literal(const std::string& host) {
+    in_addr v4{};
+    in6_addr v6{};
+    return inet_pton(AF_INET, host.c_str(), &v4) == 1 ||
+           inet_pton(AF_INET6, host.c_str(), &v6) == 1;
 }
 
 bool write_frame(int fd, SSL* ssl, const std::string& payload) {
@@ -101,7 +119,17 @@ bool parse_url(const std::string& url, bool& use_tls, std::string& host, uint16_
     auto pos = rest.rfind(':');
     if (pos == std::string::npos) return false;
     host = rest.substr(0, pos);
-    port = static_cast<uint16_t>(std::stoi(rest.substr(pos + 1)));
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (host.empty()) return false;
+    try {
+        int p = std::stoi(rest.substr(pos + 1));
+        if (p <= 0 || p > 65535) return false;
+        port = static_cast<uint16_t>(p);
+    } catch (...) {
+        return false;
+    }
     return true;
 }
 
@@ -342,6 +370,16 @@ bool RelayClientSource::run(TxBundleHandler on_tx, DirtyAlertHandler on_dirty, s
         for (auto* p = res; p; p = p->ai_next) {
             fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
             if (fd < 0) continue;
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+            timeval tv{};
+            tv.tv_sec = 30;
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
             ::close(fd);
             fd = -1;
@@ -364,19 +402,48 @@ bool RelayClientSource::run(TxBundleHandler on_tx, DirtyAlertHandler on_dirty, s
                 return false;
             }
             if (!opts_.tls_ca_pem.empty()) {
-                SSL_CTX_load_verify_locations(ssl_ctx, opts_.tls_ca_pem.c_str(), nullptr);
-                SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
-            } else {
-                SSL_CTX_set_default_verify_paths(ssl_ctx);
+                if (SSL_CTX_load_verify_locations(ssl_ctx, opts_.tls_ca_pem.c_str(), nullptr) != 1) {
+                    SSL_CTX_free(ssl_ctx);
+                    ::close(fd);
+                    if (err_out) *err_out = "Failed loading relay TLS CA PEM";
+                    return false;
+                }
+            } else if (SSL_CTX_set_default_verify_paths(ssl_ctx) != 1) {
+                SSL_CTX_free(ssl_ctx);
+                ::close(fd);
+                if (err_out) *err_out = "SSL_CTX_set_default_verify_paths failed";
+                return false;
             }
+            // Always verify relay certificate chain AND hostname/IP identity.
+            SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr);
+            SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
             ssl = SSL_new(ssl_ctx);
             SSL_set_fd(ssl, fd);
-            SSL_set_tlsext_host_name(ssl, host.c_str());
-            if (SSL_connect(ssl) != 1) {
+            if (!is_ip_literal(host)) {
+                SSL_set_tlsext_host_name(ssl, host.c_str());
+                X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+                if (!param || X509_VERIFY_PARAM_set1_host(param, host.c_str(), host.size()) != 1) {
+                    SSL_free(ssl);
+                    SSL_CTX_free(ssl_ctx);
+                    ::close(fd);
+                    if (err_out) *err_out = "TLS hostname verification setup failed";
+                    return false;
+                }
+            } else {
+                X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+                if (!param || X509_VERIFY_PARAM_set1_ip_asc(param, host.c_str()) != 1) {
+                    SSL_free(ssl);
+                    SSL_CTX_free(ssl_ctx);
+                    ::close(fd);
+                    if (err_out) *err_out = "TLS IP verification setup failed";
+                    return false;
+                }
+            }
+            if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
                 SSL_free(ssl);
                 SSL_CTX_free(ssl_ctx);
                 ::close(fd);
-                if (err_out) *err_out = "TLS handshake failed with relay";
+                if (err_out) *err_out = "TLS handshake or certificate verification failed with relay";
                 if (!opts_.auto_reconnect || stopping_.load()) return false;
                 std::this_thread::sleep_for(std::chrono::seconds(2));
                 continue;

@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
 
@@ -477,21 +478,34 @@ void ApiServer::stop() {
     if (ws_thread_.joinable()) ws_thread_.join();
     if (http_thread_.joinable()) http_thread_.join();
     if (ws_ping_thread_.joinable()) ws_ping_thread_.join();
-    std::lock_guard<std::mutex> lk(ws_mu_);
-    for (auto& c : ws_conns_) {
-        c->alive.store(false);
-        std::lock_guard<std::mutex> wlk(c->write_mu);
-        if (c->fd >= 0) { ::shutdown(c->fd, SHUT_RDWR); }
+    {
+        std::lock_guard<std::mutex> lk(ws_mu_);
+        for (auto& c : ws_conns_) {
+            c->alive.store(false);
+            std::lock_guard<std::mutex> wlk(c->write_mu);
+            if (c->fd >= 0) { ::shutdown(c->fd, SHUT_RDWR); }
+        }
+        for (auto& s : ws_subs_) {
+            s->alive.store(false);
+            s->conn.reset();
+        }
+        ws_subs_.clear();
+        ws_conns_.clear();
     }
-    for (auto& s : ws_subs_) {
-        s->alive.store(false);
-        s->conn.reset();
+    {
+        std::lock_guard<std::mutex> wlk(worker_mu_);
+        for (int fd : active_http_fds_) {
+            ::shutdown(fd, SHUT_RDWR);
+        }
     }
-    ws_subs_.clear();
-    ws_conns_.clear();
+    {
+        std::unique_lock<std::mutex> wlk(worker_mu_);
+        worker_cv_.wait(wlk, [&]() { return active_workers_ == 0; });
+    }
 }
 
 void ApiServer::accept_loop(int listen_fd, int mode) {
+    static constexpr size_t kMaxActiveWorkers = 128;
     while (running_.load()) {
         sockaddr_in cli{};
         socklen_t clen = sizeof(cli);
@@ -500,11 +514,27 @@ void ApiServer::accept_loop(int listen_fd, int mode) {
             if (!running_.load()) break;
             continue;
         }
-        if (mode == 1) {
-            std::thread(&ApiServer::handle_ws_conn, this, fd).detach();
-        } else {
-            std::thread(&ApiServer::handle_http_conn, this, fd, mode).detach();
+        {
+            std::lock_guard<std::mutex> wlk(worker_mu_);
+            if (active_workers_ >= kMaxActiveWorkers || !running_.load()) {
+                if (mode != 1) {
+                    const std::string busy = R"({"jsonrpc":"2.0","error":{"code":-32005,"message":"Server busy"},"id":null})";
+                    write_http_response(fd, 503, "application/json", busy, {}, false);
+                }
+                ::close(fd);
+                continue;
+            }
+            active_workers_++;
+            if (mode != 1) active_http_fds_.insert(fd);
         }
+        std::thread([this, fd, mode]() {
+            if (mode == 1) handle_ws_conn(fd);
+            else handle_http_conn(fd, mode);
+            std::lock_guard<std::mutex> wlk(worker_mu_);
+            active_http_fds_.erase(fd);
+            if (active_workers_ > 0) active_workers_--;
+            worker_cv_.notify_all();
+        }).detach();
     }
 }
 
@@ -521,19 +551,26 @@ void ApiServer::record_blockhash(const std::string& blockhash, uint64_t last_val
     latest_bh_ = blockhash;
     if (last_valid_block_height > 0) latest_bh_last_valid_ = last_valid_block_height;
     if (slot > 0) latest_bh_slot_ = slot;
-    if (recent_bh_set_.insert(blockhash).second) {
+    auto it = recent_bh_expiry_.find(blockhash);
+    if (it == recent_bh_expiry_.end()) {
+        recent_bh_expiry_[blockhash] = last_valid_block_height;
         recent_bh_order_.push_back(blockhash);
         while (recent_bh_order_.size() > 300) {
-            recent_bh_set_.erase(recent_bh_order_.front());
+            recent_bh_expiry_.erase(recent_bh_order_.front());
             recent_bh_order_.pop_front();
         }
+    } else if (last_valid_block_height > 0) {
+        it->second = last_valid_block_height;
     }
 }
 
-bool ApiServer::is_recent_blockhash(const std::string& blockhash) const {
+bool ApiServer::is_recent_blockhash(const std::string& blockhash, uint64_t current_block_height) const {
     if (blockhash.empty()) return false;
     std::lock_guard<std::mutex> lk(bh_mu_);
-    return recent_bh_set_.count(blockhash) > 0;
+    auto it = recent_bh_expiry_.find(blockhash);
+    if (it == recent_bh_expiry_.end()) return false;
+    if (it->second == 0) return false;
+    return current_block_height < it->second;
 }
 
 void ApiServer::record_upstream_tip(uint64_t slot, uint64_t block_height) {
@@ -576,7 +613,9 @@ ApiServer::HealthStatus ApiServer::check_health(uint64_t cur_slot) const {
     int64_t adv_ms = last_local_advance_ms_.load();
     if (adv_ms > 0 && (now - adv_ms) > kLocalStallMs) {
         hs.healthy = false;
-        hs.severely_behind = true;
+        // Only fail closed on state reads when upstream sync is ALSO stale; if upstream
+        // sync is healthy, online write-through reads remain coherent with mainnet.
+        hs.severely_behind = (ums == 0 || hs.sync_age_ms > kUpstreamFreshMs);
         hs.reason = "Local slot progression stalled for " + std::to_string((now - adv_ms) / 1000) + "s";
         return hs;
     }
@@ -607,6 +646,9 @@ void ApiServer::reconcile_rpc_account(const Pubkey& pk, const std::string& val_j
     if (enc_name != "base64") return;
     auto raw = enc::from_base64(v["data"][0].get<std::string>());
     if (!raw) return;
+    // Cap pinned accounts_live write-through cache entries so arbitrary huge reads cannot exhaust disk.
+    static constexpr size_t kMaxCachedExternalAccountBytes = 256U * 1024U;
+    if (raw->size() > kMaxCachedExternalAccountBytes) return;
     AccountRecord rec;
     rec.pubkey = pk;
     if (auto ow = enc::b58_to_pubkey(v.value("owner", ""))) rec.owner = *ow;
@@ -767,12 +809,18 @@ std::string ApiServer::dispatch_rpc_single(
     }
     if (method == "isBlockhashValid") {
         std::string qbh = (!params.empty() && params[0].is_string()) ? params[0].get<std::string>() : "";
-        bool valid = !qbh.empty() && (qbh == st.latest_blockhash || is_recent_blockhash(qbh));
-        if (!valid && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
-            prov_out = "rpc-fallback";
-            std::string ferr;
-            auto fb = proxy_rpc_fallback(req_json, &ferr);
-            if (!fb.empty()) return fb;
+        bool valid = !qbh.empty() && is_recent_blockhash(qbh, st.block_height);
+        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            // Only answer locally when we hold an unexpired lastValidBlockHeight; otherwise ask upstream.
+            if (!valid) {
+                prov_out = "rpc-fallback";
+                std::string ferr;
+                auto fb = proxy_rpc_fallback(req_json, &ferr);
+                if (fb.empty()) return err_res(-32005, ferr);
+                return fb;
+            }
+        } else if (!valid && !qbh.empty() && qbh == st.latest_blockhash) {
+            valid = true;
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", valid}});
     }
@@ -887,10 +935,21 @@ std::string ApiServer::dispatch_rpc_single(
     }
     if (method == "getProgramAccounts") {
         if (params.empty() || !params[0].is_string()) return err_res(-32602, "missing program_id");
-        auto pk = enc::b58_to_pubkey(params[0].get<std::string>());
+        std::string pid_b58 = params[0].get<std::string>();
+        auto pk = enc::b58_to_pubkey(pid_b58);
         if (!pk) return err_res(-32602, "invalid program_id");
         std::string encoding = extract_encoding(params, 1);
+        bool has_slice = (params.size() > 1 && params[1].is_object() && params[1].contains("dataSlice"));
+        bool has_filters = (params.size() > 1 && params[1].is_object() && params[1].contains("filters"));
         bool with_ctx = (params.size() > 1 && params[1].is_object() && params[1].value("withContext", false));
+        bool online = (!cfg_.strict_offline && !cfg_.rpc_fallback.empty());
+        if (online && (cfg_.watched_programs.count(pid_b58) == 0 || has_slice || has_filters || encoding == "jsonParsed")) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            return fb;
+        }
         auto accts = store_.get_program_accounts(*pk);
         json arr = json::array();
         for (const auto& a : accts) {
@@ -943,6 +1002,8 @@ std::string ApiServer::dispatch_rpc_single(
                 }
                 if (prog && !mint && !has_extra_filters) {
                     store_.delete_stale_token_accounts(*owner, *prog, live_pks);
+                } else if (mint && !prog && !has_extra_filters) {
+                    store_.delete_stale_token_accounts_by_mint(*owner, *mint, live_pks);
                 }
             }
             return fb;
@@ -964,19 +1025,16 @@ std::string ApiServer::dispatch_rpc_single(
         if (params.empty() || !params[0].is_string()) return err_res(-32602, "missing signature");
         auto sig = enc::b58_to_sig(params[0].get<std::string>());
         if (!sig) return err_res(-32602, "invalid signature");
-        std::string encoding = extract_encoding(params, 1);
-        auto tx = (encoding == "base64") ? store_.get_transaction(*sig) : std::nullopt;
-        if (!tx) {
-            if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
-                prov_out = "rpc-fallback";
-                std::string ferr;
-                auto fb = proxy_rpc_fallback(req_json, &ferr);
-                if (!fb.empty()) return fb;
-                if (encoding == "base64") return err_res(-32005, ferr);
-            }
-            if (encoding != "base64") tx = store_.get_transaction(*sig);
-            if (!tx) return ok_res(nullptr);
+        // Online mode: always return full Agave schema from rpc_fallback (no stripped row / silent fallback).
+        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            return fb;
         }
+        auto tx = store_.get_transaction(*sig);
+        if (!tx) return ok_res(nullptr);
         json err_val = json::parse(tx->error_json, nullptr, false);
         json logs_val = json::parse(tx->logs_json, nullptr, false);
         json dec_val = json::parse(tx->decoded_ix_json, nullptr, false);
@@ -996,18 +1054,19 @@ std::string ApiServer::dispatch_rpc_single(
         if (params.empty() || !params[0].is_string()) return err_res(-32602, "missing address");
         auto pk = enc::b58_to_pubkey(params[0].get<std::string>());
         if (!pk) return err_res(-32602, "invalid address");
+        // Online mode: always proxy so local Memo/app txs never mask external program history.
+        if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
+            return fb;
+        }
         size_t limit = 100;
         if (params.size() >= 2 && params[1].is_object() && params[1].contains("limit")) {
             limit = std::min<size_t>(1000, params[1].value("limit", 100));
         }
         auto txs = store_.get_signatures_for_address(*pk, limit);
-        if (txs.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
-            prov_out = "rpc-fallback";
-            std::string ferr;
-            auto fb = proxy_rpc_fallback(req_json, &ferr);
-            if (!fb.empty()) return fb;
-            return err_res(-32005, ferr);
-        }
         json arr = json::array();
         for (const auto& t : txs) {
             json err_val = json::parse(t.error_json, nullptr, false);
@@ -1096,11 +1155,15 @@ std::string ApiServer::handle_rpc_json(
     int& http_status_out,
     std::vector<std::pair<std::string, std::string>>& resp_headers_out
 ) {
-    // Check optional static bearer token before AccessGate when configured.
+    // Check optional static bearer token with constant-time compare before AccessGate.
     if (!cfg_.auth_token.empty()) {
+        auto ct_eq = [](const std::string& a, const std::string& b) {
+            return a.size() == b.size() && CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
+        };
         auto auth = find_header(headers, "authorization");
         auto xtok = find_header(headers, "x-token");
-        bool ok = (auth && *auth == "Bearer " + cfg_.auth_token) || (xtok && *xtok == cfg_.auth_token);
+        const std::string bearer = "Bearer " + cfg_.auth_token;
+        bool ok = (auth && ct_eq(*auth, bearer)) || (xtok && ct_eq(*xtok, cfg_.auth_token));
         if (!ok) {
             http_status_out = 401;
             return R"({"jsonrpc":"2.0","error":{"code":-32000,"message":"Unauthorized"},"id":null})";

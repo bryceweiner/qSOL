@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -83,7 +85,7 @@ public:
 
     // Record upstream/verified recent blockhash with its exact lastValidBlockHeight.
     void record_blockhash(const std::string& blockhash, uint64_t last_valid_block_height, uint64_t slot);
-    bool is_recent_blockhash(const std::string& blockhash) const;
+    bool is_recent_blockhash(const std::string& blockhash, uint64_t current_block_height = 0) const;
     // Record upstream confirmed tip so getHealth / /health fail closed when lagging behind tip.
     void record_upstream_tip(uint64_t slot, uint64_t block_height);
 
@@ -143,13 +145,17 @@ private:
     mutable std::mutex ws_mu_;
     std::vector<std::shared_ptr<WsConn>> ws_conns_;
     std::vector<std::shared_ptr<WsSubscription>> ws_subs_;
+    std::mutex worker_mu_;
+    std::condition_variable worker_cv_;
+    size_t active_workers_ = 0;
+    std::unordered_set<int> active_http_fds_;
 
     mutable std::mutex bh_mu_;
     std::string latest_bh_;
     uint64_t latest_bh_last_valid_ = 0;
     uint64_t latest_bh_slot_ = 0;
     std::deque<std::string> recent_bh_order_;
-    std::unordered_set<std::string> recent_bh_set_;
+    std::unordered_map<std::string, uint64_t> recent_bh_expiry_;
     uint64_t upstream_slot_ = 0;
     uint64_t upstream_bh_ = 0;
     int64_t upstream_sync_ms_ = 0;

@@ -1,9 +1,12 @@
 #include "relay/relay.hpp"
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -22,8 +25,13 @@ namespace {
 
 bool send_all(int fd, const void* buf, size_t len) {
     const auto* p = static_cast<const uint8_t*>(buf);
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
     while (len > 0) {
-        ssize_t n = ::send(fd, p, len, 0);
+        ssize_t n = ::send(fd, p, len, flags);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
@@ -35,6 +43,7 @@ bool recv_all(int fd, void* buf, size_t len) {
     auto* p = static_cast<uint8_t*>(buf);
     while (len > 0) {
         ssize_t n = ::recv(fd, p, len, 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
@@ -150,10 +159,12 @@ void RelayServer::stop() {
         for (auto& c : clients_) {
             c->alive.store(false);
             c->q_cv.notify_all();
-            if (c->fd >= 0) {
-                ::shutdown(c->fd, SHUT_RDWR);
+            {
+                std::lock_guard<std::mutex> iolk(c->io_mu);
+                if (c->fd >= 0) ::shutdown(c->fd, SHUT_RDWR);
             }
             if (c->writer_thread.joinable()) c->writer_thread.join();
+            std::lock_guard<std::mutex> iolk(c->io_mu);
             if (c->ssl) {
                 auto* s = static_cast<SSL*>(c->ssl);
                 SSL_shutdown(s);
@@ -174,6 +185,7 @@ void RelayServer::stop() {
 }
 
 void RelayServer::accept_loop() {
+    static constexpr size_t kMaxClients = 64;
     while (running_.load()) {
         sockaddr_in cli{};
         socklen_t clen = sizeof(cli);
@@ -182,11 +194,24 @@ void RelayServer::accept_loop() {
             if (!running_.load()) break;
             continue;
         }
+        if (client_count() >= kMaxClients) {
+            ::close(fd);
+            continue;
+        }
         std::thread(&RelayServer::handle_client, this, fd).detach();
     }
 }
 
 void RelayServer::handle_client(int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    timeval tv{};
+    tv.tv_sec = 10;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     SSL* ssl = nullptr;
     if (ssl_ctx_) {
         ssl = SSL_new(static_cast<SSL_CTX*>(ssl_ctx_));
@@ -251,11 +276,15 @@ void RelayServer::enqueue_frame(RelayClientSub& c, std::string payload, bool hig
     if (!c.alive.load()) return;
     {
         std::lock_guard<std::mutex> lk(c.q_mu);
+        constexpr size_t kMaxClientQueue = 4096;
+        constexpr size_t kMaxHighPrioQueue = kMaxClientQueue + 1024;
         if (high_priority) {
+            if (c.out_q.size() >= kMaxHighPrioQueue) {
+                c.out_q.pop_back();
+            }
             c.out_q.push_front(std::move(payload));
         } else {
             // Never let a slow TCP client block TurbineIngest::recv_loop() or blow RAM.
-            constexpr size_t kMaxClientQueue = 4096;
             if (c.out_q.size() >= kMaxClientQueue) {
                 c.out_q.pop_front();
             }
@@ -266,6 +295,7 @@ void RelayServer::enqueue_frame(RelayClientSub& c, std::string payload, bool hig
 }
 
 bool RelayServer::send_raw_frame(RelayClientSub& c, const std::string& payload) {
+    std::lock_guard<std::mutex> iolk(c.io_mu);
     if (!c.alive.load() || c.fd < 0) return false;
     uint32_t net_len = htonl(static_cast<uint32_t>(payload.size()));
     bool ok = false;

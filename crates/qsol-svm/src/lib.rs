@@ -91,10 +91,17 @@ pub extern "C" fn qsol_svm_parse_tx_json(
     } else {
         unsafe { slice::from_raw_parts(tx_bytes, tx_len) }
     };
-    match tx_parse::parse_tx_json(bytes, alt_fetch_fn, alt_user_ctx) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tx_parse::parse_tx_json(bytes, alt_fetch_fn, alt_user_ctx)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_svm_parse_tx_json");
             ptr::null_mut()
         }
     }
@@ -120,8 +127,11 @@ pub extern "C" fn qsol_svm_extract_write_locks(
     } else {
         unsafe { slice::from_raw_parts(tx_bytes, tx_len) }
     };
-    match tx_parse::extract_write_locks(bytes, alt_fetch_fn, alt_user_ctx) {
-        Ok((locks, need_alt)) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tx_parse::extract_write_locks(bytes, alt_fetch_fn, alt_user_ctx)
+    }));
+    match res {
+        Ok(Ok((locks, need_alt))) => {
             if !need_alt_out.is_null() {
                 unsafe { *need_alt_out = if need_alt { 1 } else { 0 }; }
             }
@@ -135,8 +145,12 @@ pub extern "C" fn qsol_svm_extract_write_locks(
             }
             locks.len() as i32
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            -1
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_svm_extract_write_locks");
             -1
         }
     }
@@ -165,10 +179,17 @@ pub extern "C" fn qsol_svm_decode_ix_json(
     } else {
         unsafe { slice::from_raw_parts(ix_data, ix_len) }
     };
-    match idl::decode_ix_json(idl_str, data) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        idl::decode_ix_json(idl_str, data)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_svm_decode_ix_json");
             ptr::null_mut()
         }
     }
@@ -204,10 +225,17 @@ pub extern "C" fn qsol_svm_replay_tx_json(
         unsafe { slice::from_raw_parts(tx_bytes, tx_len) }
     };
     let h = unsafe { &mut *handle };
-    match h.ctx.replay_tx_json(bytes, slot, unix_timestamp, epoch, fetch_fn, user_ctx) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        h.ctx.replay_tx_json(bytes, slot, unix_timestamp, epoch, fetch_fn, user_ctx)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_svm_replay_tx_json");
             ptr::null_mut()
         }
     }
@@ -224,10 +252,17 @@ pub extern "C" fn qsol_shred_parse_json(
         return ptr::null_mut();
     }
     let bytes = unsafe { slice::from_raw_parts(shred_bytes, shred_len) };
-    match shred_decode::parse_shred_json(bytes) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shred_decode::parse_shred_json(bytes)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_shred_parse_json");
             ptr::null_mut()
         }
     }
@@ -249,10 +284,17 @@ pub extern "C" fn qsol_fec_recover_json(
             return ptr::null_mut();
         }
     };
-    match shred_decode::fec_recover_json(req_str) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shred_decode::fec_recover_json(req_str)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_fec_recover_json");
             ptr::null_mut()
         }
     }
@@ -269,10 +311,17 @@ pub extern "C" fn qsol_decode_block_component_json(
         return ptr::null_mut();
     }
     let slice = unsafe { slice::from_raw_parts(bytes, len) };
-    match shred_decode::decode_block_component_json(slice) {
-        Ok(j) => into_c_str(j),
-        Err(e) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shred_decode::decode_block_component_json(slice)
+    }));
+    match res {
+        Ok(Ok(j)) => into_c_str(j),
+        Ok(Err(e)) => {
             write_err(err_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_err(err_out, "panic in qsol_decode_block_component_json");
             ptr::null_mut()
         }
     }

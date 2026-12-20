@@ -364,6 +364,9 @@ void GossipClient::parse_crds_batch(const uint8_t* data, size_t len, size_t offs
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 is_new = (peers_.count(key) == 0);
+                if (is_new && peers_.size() >= 16384) {
+                    peers_.erase(peers_.begin());
+                }
                 peers_[key] = info;
                 stats_.peers_discovered = peers_.size();
             }
