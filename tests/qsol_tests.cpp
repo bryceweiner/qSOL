@@ -1,9 +1,13 @@
+#include <arpa/inet.h>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -581,6 +585,186 @@ void test_dirty_refresh_and_strict_offline() {
     g_passed++;
 }
 
+int connect_local(uint16_t port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void send_masked_ws_frame(int fd, uint8_t opcode, const std::string& payload) {
+    std::vector<uint8_t> f;
+    f.push_back(static_cast<uint8_t>(0x80u | opcode));
+    CHECK(payload.size() < 126);
+    f.push_back(static_cast<uint8_t>(0x80u | payload.size()));
+    const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
+    f.insert(f.end(), mask, mask + 4);
+    for (size_t i = 0; i < payload.size(); ++i) {
+        f.push_back(static_cast<uint8_t>(payload[i]) ^ mask[i % 4]);
+    }
+    CHECK(::send(fd, f.data(), f.size(), 0) == static_cast<ssize_t>(f.size()));
+}
+
+bool read_unmasked_ws_frame(int fd, uint8_t& opcode_out, std::string& payload_out) {
+    uint8_t hdr[2];
+    if (::recv(fd, hdr, 2, MSG_WAITALL) != 2) return false;
+    opcode_out = hdr[0] & 0x0Fu;
+    uint64_t len = hdr[1] & 0x7Fu;
+    if (len == 126) {
+        uint8_t ext[2];
+        if (::recv(fd, ext, 2, MSG_WAITALL) != 2) return false;
+        len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
+    }
+    payload_out.resize(static_cast<size_t>(len));
+    return len == 0 || ::recv(fd, payload_out.data(), static_cast<size_t>(len), MSG_WAITALL) == static_cast<ssize_t>(len);
+}
+
+void test_http_keepalive_ws_pong_and_blockhash_ring() {
+    auto tmp = fs::temp_directory_path() / "qsol_test_keepalive_ws";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    std::string err;
+    CHECK(store.open(scfg, &err));
+
+    qsol::consensus::EpochBlsRegistry bls;
+    qsol::Runtime rt(store, bls, {});
+    CHECK(rt.init(&err));
+
+    qsol::ApiServerConfig acfg;
+    acfg.rpc_listen = "127.0.0.1:0";
+    acfg.ws_listen = "127.0.0.1:0";
+    acfg.http_listen = "127.0.0.1:0";
+    qsol::ApiServer api(acfg, store, rt);
+    CHECK(api.start(&err));
+
+    // 1. Blockhash ring + exact lastValidBlockHeight.
+    api.record_blockhash("BH_ONE_111111111111111111111111111111111111", 100500, 99000);
+    api.record_blockhash("BH_TWO_111111111111111111111111111111111111", 100510, 99010);
+    int st_code = 0;
+    std::vector<std::pair<std::string, std::string>> rh;
+    auto lbh = json::parse(api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":1,"method":"getLatestBlockhash","params":[]})", {}, "127.0.0.1", st_code, rh));
+    CHECK(lbh["result"]["value"]["blockhash"] == "BH_TWO_111111111111111111111111111111111111");
+    CHECK(lbh["result"]["value"]["lastValidBlockHeight"] == 100510);
+    CHECK(lbh["result"]["context"]["slot"] == 99010);
+    auto v1 = json::parse(api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":2,"method":"isBlockhashValid","params":["BH_ONE_111111111111111111111111111111111111"]})",
+        {}, "127.0.0.1", st_code, rh));
+    CHECK(v1["result"]["value"] == true);
+
+    // 2. HTTP/1.1 keep-alive: 2 sequential RPC calls on 1 TCP socket.
+    int hfd = connect_local(api.rpc_port());
+    CHECK(hfd >= 0);
+    std::string body1 = R"({"jsonrpc":"2.0","id":1,"method":"getHealth"})";
+    std::string req1 = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
+                       std::to_string(body1.size()) + "\r\nConnection: keep-alive\r\n\r\n" + body1;
+    std::string body2 = R"({"jsonrpc":"2.0","id":2,"method":"getHealth"})";
+    std::string req2 = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
+                       std::to_string(body2.size()) + "\r\nConnection: close\r\n\r\n" + body2;
+    CHECK(::send(hfd, req1.data(), req1.size(), 0) == static_cast<ssize_t>(req1.size()));
+    std::string resp;
+    char buf[1024];
+    while (resp.find("\"id\":1") == std::string::npos) {
+        ssize_t n = ::recv(hfd, buf, sizeof(buf), 0);
+        CHECK(n > 0);
+        resp.append(buf, static_cast<size_t>(n));
+    }
+    CHECK(resp.find("Connection: keep-alive") != std::string::npos);
+    CHECK(::send(hfd, req2.data(), req2.size(), 0) == static_cast<ssize_t>(req2.size()));
+    while (resp.find("\"id\":2") == std::string::npos) {
+        ssize_t n = ::recv(hfd, buf, sizeof(buf), 0);
+        CHECK(n > 0);
+        resp.append(buf, static_cast<size_t>(n));
+    }
+    ::close(hfd);
+
+    // 3. WebSocket Pong & Ping handling + slotNotification dedupe.
+    int wfd = connect_local(api.ws_port());
+    CHECK(wfd >= 0);
+    std::string hs =
+        "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    CHECK(::send(wfd, hs.data(), hs.size(), 0) == static_cast<ssize_t>(hs.size()));
+    std::string hs_resp;
+    while (hs_resp.find("\r\n\r\n") == std::string::npos) {
+        ssize_t n = ::recv(wfd, buf, sizeof(buf), 0);
+        CHECK(n > 0);
+        hs_resp.append(buf, static_cast<size_t>(n));
+    }
+    CHECK(hs_resp.find("101 Switching Protocols") != std::string::npos);
+
+    send_masked_ws_frame(wfd, 0x1, R"({"jsonrpc":"2.0","id":1,"method":"slotSubscribe"})");
+    uint8_t op = 0;
+    std::string payload;
+    CHECK(read_unmasked_ws_frame(wfd, op, payload) && op == 0x1);
+
+    // Unsolicited client Pong (0xA) followed by Ping (0x9) must NOT disconnect.
+    send_masked_ws_frame(wfd, 0xA, "keepalive");
+    send_masked_ws_frame(wfd, 0x9, "hi");
+    CHECK(read_unmasked_ws_frame(wfd, op, payload) && op == 0xA && payload == "hi");
+
+    // Emit two events at slot 500 -> only ONE slotNotification should arrive.
+    qsol::VerifiedEvent ev;
+    ev.slot = 500;
+    ev.kind = "tx";
+    ev.summary_json = "{}";
+    api.on_verified_event(ev);
+    api.on_verified_event(ev);
+    CHECK(read_unmasked_ws_frame(wfd, op, payload) && op == 0x1);
+    auto n1 = json::parse(payload);
+    CHECK(n1["method"] == "slotNotification" && n1["params"]["result"]["value"]["slot"] == 500);
+    ev.slot = 501;
+    api.on_verified_event(ev);
+    CHECK(read_unmasked_ws_frame(wfd, op, payload) && op == 0x1);
+    auto n2 = json::parse(payload);
+    CHECK(n2["method"] == "slotNotification" && n2["params"]["result"]["value"]["slot"] == 501);
+    ::close(wfd);
+
+    api.stop();
+
+    // 4. Fail-closed getHealth (>50 slots behind) & state reads (>150 slots behind) + getTokenSupply route.
+    store.set_meta("latest_slot", "900");
+    qsol::ApiServerConfig fb_cfg;
+    fb_cfg.rpc_fallback = "http://127.0.0.1:1"; // unreachable test placeholder (strict_offline=false)
+    qsol::ApiServer fb_api(fb_cfg, store, rt);
+    fb_api.record_upstream_tip(930, 900);
+    int hs_code = 200;
+    auto ok_h = json::parse(fb_api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":1,"method":"getHealth","params":[]})", {}, "127.0.0.1", hs_code, rh));
+    CHECK(hs_code == 200 && ok_h["result"] == "ok");
+
+    fb_api.record_upstream_tip(1000, 970); // 100 slots behind -> getHealth 503, state read still 200
+    auto lag_h = json::parse(fb_api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":2,"method":"getHealth","params":[]})", {}, "127.0.0.1", hs_code, rh));
+    CHECK(hs_code == 503 && lag_h["error"]["code"] == -32005 && lag_h["error"]["data"]["numSlotsBehind"] == 100);
+
+    fb_api.record_upstream_tip(1100, 1070); // 200 slots behind -> state read 503 too
+    hs_code = 200;
+    auto lag_lbh = json::parse(fb_api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":3,"method":"getLatestBlockhash","params":[]})", {}, "127.0.0.1", hs_code, rh));
+    CHECK(hs_code == 503 && lag_lbh["error"]["code"] == -32005);
+
+    // getTokenSupply is now routed to rpc_fallback (returns -32005 on unreachable fallback, not -32601).
+    auto ts_r = json::parse(fb_api.handle_rpc_json(
+        R"({"jsonrpc":"2.0","id":4,"method":"getTokenSupply","params":["11111111111111111111111111111111"]})",
+        {}, "127.0.0.1", hs_code, rh));
+    CHECK(ts_r["error"]["code"] == -32005);
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
 } // namespace
 
 int main() {
@@ -589,6 +773,7 @@ int main() {
     test_store_disk_cap_and_spl_owner_index();
     test_llm_gate_and_billing_seam_and_relay();
     test_dirty_refresh_and_strict_offline();
+    test_http_keepalive_ws_pong_and_blockhash_ring();
     std::cout << "ALL " << g_passed << " QwenSOL test suites PASSED\n";
     return 0;
 }

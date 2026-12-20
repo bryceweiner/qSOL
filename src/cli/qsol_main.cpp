@@ -235,6 +235,7 @@ void seed_accounts_from_rpc(const std::string& rpc_url,
 int main(int argc, char** argv) {
     std::signal(SIGINT, handle_sig);
     std::signal(SIGTERM, handle_sig);
+    std::signal(SIGPIPE, SIG_IGN);
 
     std::string cmd = (argc >= 2) ? argv[1] : "version";
     std::string config_path = "qsol.toml";
@@ -543,38 +544,64 @@ int main(int argc, char** argv) {
         if (run_once) g_stop.store(true);
     });
 
-    // Periodic lightweight blockHeight + latestBlockhash sync so skipped slots never cause drift.
+    // Tight 2s batched blockHeight + latestBlockhash sync (exact lastValidBlockHeight + recent ring).
     std::atomic<bool> meta_sync_stop{false};
     std::thread meta_sync_thread;
     if (!run_once && !cfg.strict_offline && !cfg.rpc_fallback.empty()) {
         const std::string fb_url = cfg.rpc_fallback;
-        meta_sync_thread = std::thread([fb_url, &store, &meta_sync_stop]() {
+        meta_sync_thread = std::thread([fb_url, &store, &api, &meta_sync_stop]() {
             using json = nlohmann::json;
+            static constexpr const char* kBatchReq =
+                R"([{"jsonrpc":"2.0","id":1,"method":"getEpochInfo","params":[{"commitment":"confirmed"}]},)"
+                R"({"jsonrpc":"2.0","id":2,"method":"getLatestBlockhash","params":[{"commitment":"confirmed"}]}])";
+            bool first_tick = true;
+            int sleep_ticks = 20; // 20 * 100ms = 2s normal cadence
             while (!meta_sync_stop.load()) {
-                for (int i = 0; i < 100 && !meta_sync_stop.load(); ++i) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (!first_tick) {
+                    for (int i = 0; i < sleep_ticks && !meta_sync_stop.load(); ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
                 }
+                first_tick = false;
                 if (meta_sync_stop.load()) break;
-                auto ei = qsol::http::post_json(
-                    fb_url, R"({"jsonrpc":"2.0","id":1,"method":"getEpochInfo","params":[{"commitment":"confirmed"}]})", 8);
-                if (ei.ok) {
-                    auto ej = json::parse(ei.body, nullptr, false);
-                    if (ej.is_object() && ej.contains("result") && ej["result"].is_object()) {
-                        uint64_t bh = ej["result"].value("blockHeight", 0ULL);
+
+                auto res = qsol::http::post_json(fb_url, kBatchReq, 5);
+                if (!res.ok) {
+                    // Back off gently on 429 or transient upstream errors.
+                    sleep_ticks = (res.status == 429) ? 60 : 30;
+                    continue;
+                }
+                auto arr = json::parse(res.body, nullptr, false);
+                if (!arr.is_array()) {
+                    sleep_ticks = 30;
+                    continue;
+                }
+                bool saw_ok = false;
+                for (const auto& item : arr) {
+                    if (!item.is_object() || !item.contains("result") || !item["result"].is_object()) continue;
+                    int rid = item.value("id", 0);
+                    const auto& r = item["result"];
+                    if (rid == 1) {
+                        uint64_t abs_slot = r.value("absoluteSlot", 0ULL);
+                        uint64_t bh = r.value("blockHeight", 0ULL);
                         auto st = store.stats();
                         if (bh > st.block_height) store.set_meta("block_height", std::to_string(bh));
+                        api.record_upstream_tip(abs_slot, bh);
+                        saw_ok = true;
+                    } else if (rid == 2) {
+                        uint64_t ctx_slot = r.value("context", json::object()).value("slot", 0ULL);
+                        if (r.contains("value") && r["value"].is_object()) {
+                            std::string h = r["value"].value("blockhash", "");
+                            uint64_t last_valid = r["value"].value("lastValidBlockHeight", 0ULL);
+                            if (!h.empty()) {
+                                store.set_meta("latest_blockhash", h);
+                                api.record_blockhash(h, last_valid, ctx_slot);
+                                saw_ok = true;
+                            }
+                        }
                     }
                 }
-                auto lbh = qsol::http::post_json(
-                    fb_url, R"({"jsonrpc":"2.0","id":2,"method":"getLatestBlockhash","params":[{"commitment":"confirmed"}]})", 8);
-                if (lbh.ok) {
-                    auto bj = json::parse(lbh.body, nullptr, false);
-                    if (bj.is_object() && bj.contains("result") && bj["result"].is_object() &&
-                        bj["result"].contains("value") && bj["result"]["value"].is_object()) {
-                        std::string h = bj["result"]["value"].value("blockhash", "");
-                        if (!h.empty()) store.set_meta("latest_blockhash", h);
-                    }
-                }
+                sleep_ticks = saw_ok ? 20 : 30;
             }
         });
     }

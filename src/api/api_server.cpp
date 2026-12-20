@@ -1,14 +1,18 @@
 #include "api/api_server.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -40,10 +44,49 @@ std::string to_lower(std::string s) {
     return s;
 }
 
+void set_tcp_socket_opts(int fd, int rcv_timeout_sec, int snd_timeout_sec) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+#ifdef TCP_KEEPIDLE
+    int idle = 30;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+#elif defined(TCP_KEEPALIVE)
+    int idle = 30;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof(idle));
+#endif
+#ifdef TCP_KEEPINTVL
+    int intvl = 10;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+#endif
+#ifdef TCP_KEEPCNT
+    int cnt = 3;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+#endif
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    if (rcv_timeout_sec > 0) {
+        timeval tv{};
+        tv.tv_sec = rcv_timeout_sec;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    if (snd_timeout_sec > 0) {
+        timeval tv{};
+        tv.tv_sec = snd_timeout_sec;
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+}
+
 bool send_all(int fd, const void* data, size_t len) {
     const auto* p = static_cast<const uint8_t*>(data);
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
     while (len > 0) {
-        ssize_t n = ::send(fd, p, len, 0);
+        ssize_t n = ::send(fd, p, len, flags);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= static_cast<size_t>(n);
@@ -60,32 +103,45 @@ std::string http_status_text(int code) {
         case 402: return "Payment Required";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
         case 503: return "Service Unavailable";
+        case 504: return "Gateway Timeout";
         default:  return "OK";
     }
 }
 
-void write_http_response(int fd, int status, const std::string& content_type,
+bool write_http_response(int fd, int status, const std::string& content_type,
                          const std::string& body,
-                         const std::vector<std::pair<std::string, std::string>>& extra_headers = {}) {
+                         const std::vector<std::pair<std::string, std::string>>& extra_headers = {},
+                         bool keep_alive = false) {
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status << " " << http_status_text(status) << "\r\n";
     oss << "Content-Type: " << content_type << "\r\n";
     oss << "Content-Length: " << body.size() << "\r\n";
-    oss << "Connection: close\r\n";
+    if (keep_alive) {
+        oss << "Connection: keep-alive\r\n";
+        oss << "Keep-Alive: timeout=60, max=500\r\n";
+    } else {
+        oss << "Connection: close\r\n";
+    }
     for (const auto& [k, v] : extra_headers) {
         oss << k << ": " << v << "\r\n";
     }
     oss << "\r\n";
     std::string head = oss.str();
-    send_all(fd, head.data(), head.size());
-    if (!body.empty()) send_all(fd, body.data(), body.size());
+    if (!send_all(fd, head.data(), head.size())) return false;
+    if (!body.empty() && !send_all(fd, body.data(), body.size())) return false;
+    return true;
 }
 
 struct ParsedHttpRequest {
     std::string method;
     std::string path;
     std::string query;
+    std::string http_version;
+    bool keep_alive = false;
     std::vector<std::pair<std::string, std::string>> headers; // lowercase names
     std::string body;
 };
@@ -101,13 +157,15 @@ std::optional<std::string> find_header(
 }
 
 bool read_http_request(int fd, ParsedHttpRequest& req) {
+    req = ParsedHttpRequest{};
     std::string buf;
     buf.reserve(4096);
-    char tmp[2048];
+    char tmp[4096];
     size_t header_end = std::string::npos;
 
     while (header_end == std::string::npos && buf.size() < 65536) {
         ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         buf.append(tmp, static_cast<size_t>(n));
         header_end = buf.find("\r\n\r\n");
@@ -120,7 +178,8 @@ bool read_http_request(int fd, ParsedHttpRequest& req) {
     if (!request_line.empty() && request_line.back() == '\r') request_line.pop_back();
     std::istringstream rl(request_line);
     std::string target;
-    rl >> req.method >> target;
+    rl >> req.method >> target >> req.http_version;
+    if (req.method.empty() || target.empty()) return false;
     auto qpos = target.find('?');
     if (qpos != std::string::npos) {
         req.path = target.substr(0, qpos);
@@ -130,6 +189,8 @@ bool read_http_request(int fd, ParsedHttpRequest& req) {
     }
 
     size_t content_length = 0;
+    bool chunked = false;
+    std::string conn_hdr;
     std::string hline;
     while (std::getline(hss, hline)) {
         if (!hline.empty() && hline.back() == '\r') hline.pop_back();
@@ -139,18 +200,43 @@ bool read_http_request(int fd, ParsedHttpRequest& req) {
         std::string v = hline.substr(colon + 1);
         while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
         if (k == "content-length") {
-            content_length = static_cast<size_t>(std::stoul(v));
+            try {
+                content_length = static_cast<size_t>(std::stoull(v));
+            } catch (...) {
+                return false;
+            }
+            if (content_length > 8U * 1024U * 1024U) return false;
+        } else if (k == "transfer-encoding" && to_lower(v).find("chunked") != std::string::npos) {
+            chunked = true;
+        } else if (k == "connection") {
+            conn_hdr = to_lower(v);
         }
         req.headers.emplace_back(std::move(k), std::move(v));
     }
+    req.keep_alive = (req.http_version == "HTTP/1.1" && conn_hdr.find("close") == std::string::npos) ||
+                     (conn_hdr.find("keep-alive") != std::string::npos);
 
-    req.body = buf.substr(header_end + 4);
-    while (req.body.size() < content_length && req.body.size() < 8U * 1024U * 1024U) {
-        ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
-        if (n <= 0) break;
-        req.body.append(tmp, static_cast<size_t>(n));
+    std::string raw_body = buf.substr(header_end + 4);
+    if (chunked) {
+        while (raw_body.find("\r\n0\r\n\r\n") == std::string::npos &&
+               raw_body.rfind("0\r\n\r\n", 0) != 0 &&
+               raw_body.size() < 8U * 1024U * 1024U) {
+            ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            raw_body.append(tmp, static_cast<size_t>(n));
+        }
+        if (!http::decode_chunked_body(raw_body, req.body)) return false;
+    } else {
+        while (raw_body.size() < content_length && raw_body.size() < 8U * 1024U * 1024U) {
+            ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            raw_body.append(tmp, static_cast<size_t>(n));
+        }
+        if (raw_body.size() > content_length) raw_body.resize(content_length);
+        req.body = std::move(raw_body);
     }
-    if (req.body.size() > content_length) req.body.resize(content_length);
     return true;
 }
 
@@ -182,39 +268,52 @@ bool send_ws_frame_raw(int fd, uint8_t opcode, const std::string& payload) {
     return send_all(fd, frame.data(), frame.size());
 }
 
-bool recv_ws_text_frame(int fd, std::string& out) {
+bool recv_exact(int fd, void* dst, size_t len) {
+    auto* p = static_cast<uint8_t*>(dst);
+    while (len > 0) {
+        ssize_t n = ::recv(fd, p, len, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n;
+        len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+
+struct WsFrame {
+    bool fin = true;
+    uint8_t opcode = 0;
+    std::string payload;
+};
+
+bool recv_ws_frame(int fd, WsFrame& frame) {
     uint8_t hdr[2];
-    if (::recv(fd, hdr, 2, MSG_WAITALL) != 2) return false;
-    uint8_t opcode = hdr[0] & 0x0Fu;
-    if (opcode == 0x8) return false; // close
+    if (!recv_exact(fd, hdr, 2)) return false;
+    frame.fin = (hdr[0] & 0x80u) != 0;
+    frame.opcode = hdr[0] & 0x0Fu;
     bool masked = (hdr[1] & 0x80u) != 0;
     uint64_t len = hdr[1] & 0x7Fu;
     if (len == 126) {
         uint8_t ext[2];
-        if (::recv(fd, ext, 2, MSG_WAITALL) != 2) return false;
+        if (!recv_exact(fd, ext, 2)) return false;
         len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
     } else if (len == 127) {
         uint8_t ext[8];
-        if (::recv(fd, ext, 8, MSG_WAITALL) != 8) return false;
+        if (!recv_exact(fd, ext, 8)) return false;
         len = 0;
         for (int i = 0; i < 8; ++i) len = (len << 8) | ext[i];
     }
     if (len > 2U * 1024U * 1024U) return false;
     uint8_t mask[4] = {};
-    if (masked && ::recv(fd, mask, 4, MSG_WAITALL) != 4) return false;
-    out.resize(static_cast<size_t>(len));
-    if (len > 0 && ::recv(fd, out.data(), static_cast<size_t>(len), MSG_WAITALL) != static_cast<ssize_t>(len)) {
-        return false;
-    }
+    if (masked && !recv_exact(fd, mask, 4)) return false;
+    frame.payload.resize(static_cast<size_t>(len));
+    if (len > 0 && !recv_exact(fd, frame.payload.data(), static_cast<size_t>(len))) return false;
     if (masked) {
-        for (size_t i = 0; i < out.size(); ++i) out[i] ^= static_cast<char>(mask[i % 4]);
+        for (size_t i = 0; i < frame.payload.size(); ++i) {
+            frame.payload[i] ^= static_cast<char>(mask[i % 4]);
+        }
     }
-    if (opcode == 0x9) { // ping -> pong
-        send_ws_frame_raw(fd, 0xA, out);
-        out.clear();
-        return true;
-    }
-    return opcode == 0x1;
+    return true;
 }
 
 json format_account_value(const AccountRecord& r, const std::string& encoding = "base64",
@@ -357,6 +456,7 @@ bool ApiServer::start(std::string* err_out) {
     rpc_thread_ = std::thread(&ApiServer::accept_loop, this, rpc_fd_, 0);
     ws_thread_ = std::thread(&ApiServer::accept_loop, this, ws_fd_, 1);
     http_thread_ = std::thread(&ApiServer::accept_loop, this, http_fd_, 2);
+    ws_ping_thread_ = std::thread(&ApiServer::ws_ping_loop, this);
 
     log::info("api", "JSON-RPC :" + std::to_string(rpc_port_) +
                      " | WSS :" + std::to_string(ws_port_) +
@@ -376,12 +476,19 @@ void ApiServer::stop() {
     if (rpc_thread_.joinable()) rpc_thread_.join();
     if (ws_thread_.joinable()) ws_thread_.join();
     if (http_thread_.joinable()) http_thread_.join();
+    if (ws_ping_thread_.joinable()) ws_ping_thread_.join();
     std::lock_guard<std::mutex> lk(ws_mu_);
+    for (auto& c : ws_conns_) {
+        c->alive.store(false);
+        std::lock_guard<std::mutex> wlk(c->write_mu);
+        if (c->fd >= 0) { ::shutdown(c->fd, SHUT_RDWR); }
+    }
     for (auto& s : ws_subs_) {
-        s->alive = false;
-        if (s->fd >= 0) { ::shutdown(s->fd, SHUT_RDWR); ::close(s->fd); s->fd = -1; }
+        s->alive.store(false);
+        s->conn.reset();
     }
     ws_subs_.clear();
+    ws_conns_.clear();
 }
 
 void ApiServer::accept_loop(int listen_fd, int mode) {
@@ -408,6 +515,74 @@ void ApiServer::record_meter(const std::string& subject, const std::string& prot
     meter_->record(MeteringEvent{now_ms(), subject, proto, endpoint, bytes_out, slot_span, llm_tokens, prov});
 }
 
+void ApiServer::record_blockhash(const std::string& blockhash, uint64_t last_valid_block_height, uint64_t slot) {
+    if (blockhash.empty()) return;
+    std::lock_guard<std::mutex> lk(bh_mu_);
+    latest_bh_ = blockhash;
+    if (last_valid_block_height > 0) latest_bh_last_valid_ = last_valid_block_height;
+    if (slot > 0) latest_bh_slot_ = slot;
+    if (recent_bh_set_.insert(blockhash).second) {
+        recent_bh_order_.push_back(blockhash);
+        while (recent_bh_order_.size() > 300) {
+            recent_bh_set_.erase(recent_bh_order_.front());
+            recent_bh_order_.pop_front();
+        }
+    }
+}
+
+bool ApiServer::is_recent_blockhash(const std::string& blockhash) const {
+    if (blockhash.empty()) return false;
+    std::lock_guard<std::mutex> lk(bh_mu_);
+    return recent_bh_set_.count(blockhash) > 0;
+}
+
+void ApiServer::record_upstream_tip(uint64_t slot, uint64_t block_height) {
+    std::lock_guard<std::mutex> lk(bh_mu_);
+    if (slot > upstream_slot_) upstream_slot_ = slot;
+    if (block_height > upstream_bh_) upstream_bh_ = block_height;
+    upstream_sync_ms_ = now_ms();
+}
+
+ApiServer::HealthStatus ApiServer::check_health(uint64_t cur_slot) const {
+    HealthStatus hs;
+    hs.local_slot = cur_slot;
+    uint64_t uslot = 0;
+    int64_t ums = 0;
+    {
+        std::lock_guard<std::mutex> lk(bh_mu_);
+        uslot = upstream_slot_;
+        ums = upstream_sync_ms_;
+    }
+    int64_t now = now_ms();
+    hs.upstream_slot = uslot;
+    if (ums > 0) hs.sync_age_ms = now - ums;
+    if (uslot > cur_slot) hs.slots_behind = uslot - cur_slot;
+
+    // Offline / unconfigured fallback nodes stay healthy locally.
+    if (cfg_.strict_offline || cfg_.rpc_fallback.empty()) return hs;
+
+    static constexpr uint64_t kHealthLagSlots = 50;   // ~10s at 5 slots/s (fail closed on getHealth / /health)
+    static constexpr uint64_t kSevereLagSlots = 150;  // ~30s (fail closed on state reads too)
+    static constexpr int64_t kUpstreamFreshMs = 30000;
+    static constexpr int64_t kLocalStallMs = 30000;
+
+    if (ums > 0 && hs.sync_age_ms <= kUpstreamFreshMs && hs.slots_behind > kHealthLagSlots) {
+        hs.healthy = false;
+        hs.severely_behind = (hs.slots_behind > kSevereLagSlots);
+        hs.reason = "Node is behind by " + std::to_string(hs.slots_behind) + " slots";
+        return hs;
+    }
+
+    int64_t adv_ms = last_local_advance_ms_.load();
+    if (adv_ms > 0 && (now - adv_ms) > kLocalStallMs) {
+        hs.healthy = false;
+        hs.severely_behind = true;
+        hs.reason = "Local slot progression stalled for " + std::to_string((now - adv_ms) / 1000) + "s";
+        return hs;
+    }
+    return hs;
+}
+
 std::string ApiServer::proxy_rpc_fallback(const std::string& req_json, std::string* err_out) {
     if (cfg_.strict_offline || cfg_.rpc_fallback.empty()) {
         if (err_out) *err_out = "rpc_fallback unavailable (--strict-offline or not configured)";
@@ -415,7 +590,7 @@ std::string ApiServer::proxy_rpc_fallback(const std::string& req_json, std::stri
     }
     auto res = http::post_json(cfg_.rpc_fallback, req_json, 10);
     if (!res.ok) {
-        if (err_out) *err_out = res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error;
+        if (err_out) *err_out = res.error.empty() ? ("upstream HTTP " + std::to_string(res.status)) : res.error;
         return {};
     }
     return res.body;
@@ -459,7 +634,8 @@ std::string ApiServer::dispatch_rpc_single(
     const std::string& req_json,
     const std::string& subject_id,
     uint64_t& slot_span_out,
-    std::string& prov_out
+    std::string& prov_out,
+    int* http_status_out
 ) {
     slot_span_out = 0;
     prov_out = "locally-replayed";
@@ -482,10 +658,33 @@ std::string ApiServer::dispatch_rpc_single(
     };
 
     if (method == "getHealth") {
+        auto hs = check_health(cur_slot);
+        if (!hs.healthy) {
+            if (http_status_out) *http_status_out = 503;
+            return json{
+                {"jsonrpc", "2.0"}, {"id", id},
+                {"error", {{"code", -32005}, {"message", hs.reason}, {"data", {{"numSlotsBehind", hs.slots_behind}}}}},
+            }.dump();
+        }
         return ok_res("ok");
     }
     if (method == "getVersion") {
         return ok_res({{"solana-core", "4.5.1"}, {"qsol-svm", qsol_svm_version()}, {"feature-set", 0}});
+    }
+    // Fail closed with HTTP 503 on state reads if node is severely behind (>150 slots / ~30s),
+    // so downstream clients fail over instead of receiving stale HTTP 200 responses.
+    if (method == "getLatestBlockhash" || method == "isBlockhashValid" ||
+        method == "getBalance" || method == "getAccountInfo" ||
+        method == "getMultipleAccounts" || method == "getTokenAccountsByOwner" ||
+        method == "getProgramAccounts") {
+        auto hs = check_health(cur_slot);
+        if (hs.severely_behind) {
+            if (http_status_out) *http_status_out = 503;
+            return json{
+                {"jsonrpc", "2.0"}, {"id", id},
+                {"error", {{"code", -32005}, {"message", hs.reason}, {"data", {{"numSlotsBehind", hs.slots_behind}}}}},
+            }.dump();
+        }
     }
     if (method == "getSlot") {
         return ok_res(cur_slot);
@@ -505,20 +704,40 @@ std::string ApiServer::dispatch_rpc_single(
         });
     }
     if (method == "getLatestBlockhash") {
-        if (st.latest_blockhash.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
-            prov_out = "rpc-fallback";
-            auto fb = proxy_rpc_fallback(req_json, nullptr);
-            if (!fb.empty()) return fb;
+        std::string bh;
+        uint64_t last_valid = 0;
+        uint64_t bh_slot = 0;
+        {
+            std::lock_guard<std::mutex> lk(bh_mu_);
+            bh = latest_bh_;
+            last_valid = latest_bh_last_valid_;
+            bh_slot = latest_bh_slot_;
         }
+        if (bh.empty()) bh = st.latest_blockhash;
+        if (bh.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (!fb.empty()) return fb;
+            return err_res(-32005, ferr);
+        }
+        uint64_t ctx_slot = (bh_slot > cur_slot) ? bh_slot : cur_slot;
+        uint64_t valid_bh = (last_valid > 0) ? last_valid : (st.block_height + 150);
         return ok_res({
-            {"context", {{"slot", cur_slot}}},
-            {"value", {{"blockhash", st.latest_blockhash.empty() ? "11111111111111111111111111111111" : st.latest_blockhash},
-                       {"lastValidBlockHeight", st.block_height + 150}}},
+            {"context", {{"slot", ctx_slot}}},
+            {"value", {{"blockhash", bh.empty() ? "11111111111111111111111111111111" : bh},
+                       {"lastValidBlockHeight", valid_bh}}},
         });
     }
     if (method == "isBlockhashValid") {
-        bool valid = !params.empty() && params[0].is_string() &&
-                     params[0].get<std::string>() == st.latest_blockhash;
+        std::string qbh = (!params.empty() && params[0].is_string()) ? params[0].get<std::string>() : "";
+        bool valid = !qbh.empty() && (qbh == st.latest_blockhash || is_recent_blockhash(qbh));
+        if (!valid && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
+            prov_out = "rpc-fallback";
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
+            if (!fb.empty()) return fb;
+        }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", valid}});
     }
     if (method == "getBalance") {
@@ -532,8 +751,10 @@ std::string ApiServer::dispatch_rpc_single(
         }
         if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
             prov_out = "rpc-fallback";
-            auto fb = proxy_rpc_fallback(req_json, nullptr);
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
             if (!fb.empty()) return fb;
+            return err_res(-32005, ferr);
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", 0}});
     }
@@ -559,8 +780,10 @@ std::string ApiServer::dispatch_rpc_single(
         }
         if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
             prov_out = "rpc-fallback";
-            auto fb = proxy_rpc_fallback(req_json, nullptr);
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
             if (!fb.empty()) return fb;
+            return err_res(-32005, ferr);
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", nullptr}});
     }
@@ -589,8 +812,11 @@ std::string ApiServer::dispatch_rpc_single(
             json cfg_obj = (params.size() > 1 && params[1].is_object()) ? params[1] : json{{"encoding", encoding}};
             json fb_req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", "getMultipleAccounts"},
                            {"params", json::array({miss_keys, cfg_obj})}};
-            auto fb = proxy_rpc_fallback(fb_req.dump(), nullptr);
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(fb_req.dump(), &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
             auto fbj = json::parse(fb, nullptr, false);
+            if (fbj.is_object() && fbj.contains("error")) return fb;
             if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object() &&
                 fbj["result"].contains("value") && fbj["result"]["value"].is_array()) {
                 const auto& vals = fbj["result"]["value"];
@@ -662,8 +888,10 @@ std::string ApiServer::dispatch_rpc_single(
         if (!tx) {
             if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
                 prov_out = "rpc-fallback";
-                auto fb = proxy_rpc_fallback(req_json, nullptr);
+                std::string ferr;
+                auto fb = proxy_rpc_fallback(req_json, &ferr);
                 if (!fb.empty()) return fb;
+                if (encoding == "base64") return err_res(-32005, ferr);
             }
             if (encoding != "base64") tx = store_.get_transaction(*sig);
             if (!tx) return ok_res(nullptr);
@@ -694,8 +922,10 @@ std::string ApiServer::dispatch_rpc_single(
         auto txs = store_.get_signatures_for_address(*pk, limit);
         if (txs.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
             prov_out = "rpc-fallback";
-            auto fb = proxy_rpc_fallback(req_json, nullptr);
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(req_json, &ferr);
             if (!fb.empty()) return fb;
+            return err_res(-32005, ferr);
         }
         json arr = json::array();
         for (const auto& t : txs) {
@@ -738,8 +968,11 @@ std::string ApiServer::dispatch_rpc_single(
             json opts = (params.size() > 1 && params[1].is_object()) ? params[1] : json{{"searchTransactionHistory", true}};
             json fb_req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", "getSignatureStatuses"},
                            {"params", json::array({miss_sigs, opts})}};
-            auto fb = proxy_rpc_fallback(fb_req.dump(), nullptr);
+            std::string ferr;
+            auto fb = proxy_rpc_fallback(fb_req.dump(), &ferr);
+            if (fb.empty()) return err_res(-32005, ferr);
             auto fbj = json::parse(fb, nullptr, false);
+            if (fbj.is_object() && fbj.contains("error")) return fb;
             if (fbj.is_object() && fbj.contains("result") && fbj["result"].is_object() &&
                 fbj["result"].contains("value") && fbj["result"]["value"].is_array()) {
                 const auto& vals = fbj["result"]["value"];
@@ -753,7 +986,11 @@ std::string ApiServer::dispatch_rpc_single(
     if (method == "sendTransaction" || method == "simulateTransaction" ||
         method == "getFeeForMessage" || method == "getRecentPrioritizationFees" ||
         method == "getBlockTime" || method == "getMinimumBalanceForRentExemption" ||
-        method == "getSupply" || method == "getFirstAvailableBlock" ||
+        method == "getSupply" || method == "getTokenSupply" ||
+        method == "getTokenAccountBalance" || method == "getTokenLargestAccounts" ||
+        method == "getFirstAvailableBlock" || method == "getHighestSnapshotSlot" ||
+        method == "minimumLedgerSlot" || method == "getSlotLeader" ||
+        method == "getSlotLeaders" || method == "getBlocks" ||
         method == "getClusterNodes" || method == "getBlock" ||
         method == "getVoteAccounts" || method == "getLeaderSchedule" ||
         method == "getGenesisHash" || method == "getVatActiveSetRankMap") {
@@ -808,13 +1045,13 @@ std::string ApiServer::handle_rpc_json(
     if (parsed.is_array()) {
         json out = json::array();
         for (const auto& item : parsed) {
-            auto r = dispatch_rpc_single(item.dump(), dec.subject_id, slot_span, prov);
+            auto r = dispatch_rpc_single(item.dump(), dec.subject_id, slot_span, prov, nullptr);
             auto jr = json::parse(r, nullptr, false);
             if (!jr.is_discarded()) out.push_back(jr);
         }
         resp = out.dump();
     } else {
-        resp = dispatch_rpc_single(body, dec.subject_id, slot_span, prov);
+        resp = dispatch_rpc_single(body, dec.subject_id, slot_span, prov, &http_status_out);
     }
 
     record_meter(dec.subject_id, "jsonrpc", endpoint, resp.size(), slot_span, 0, prov);
@@ -822,166 +1059,216 @@ std::string ApiServer::handle_rpc_json(
 }
 
 void ApiServer::handle_http_conn(int fd, int mode) {
-    ParsedHttpRequest req;
-    if (!read_http_request(fd, req)) {
-        ::close(fd);
-        return;
-    }
+    set_tcp_socket_opts(fd, 60, 15);
+    for (int req_idx = 0; running_.load() && req_idx < 500; ++req_idx) {
+        ParsedHttpRequest req;
+        if (!read_http_request(fd, req)) break;
+        bool ka = req.keep_alive && running_.load() && (req_idx + 1 < 500);
 
-    if (mode == 0) {
-        int status = 200;
-        std::vector<std::pair<std::string, std::string>> rh;
-        std::string resp = handle_rpc_json(req.body, req.headers, "tcp", status, rh);
-        write_http_response(fd, status, "application/json", resp, rh);
-        ::close(fd);
-        return;
-    }
-
-    // Mode 2: HTTP / AI / SSE stream server
-    AccessDecision dec = gate_->authorize({"http", req.path, "tcp", req.headers});
-    if (!dec.allowed) {
-        write_http_response(fd, dec.http_status, "application/json", dec.challenge_body, dec.challenge_headers);
-        ::close(fd);
-        return;
-    }
-
-    if (req.path == "/health") {
-        std::string b = R"({"status":"ok"})";
-        write_http_response(fd, 200, "application/json", b);
-        record_meter(dec.subject_id, "http", req.path, b.size(), 0, 0, "local");
-        ::close(fd);
-        return;
-    }
-    if (req.path == "/status") {
-        auto st = store_.stats();
-        auto rm = runtime_.metrics();
-        std::string b = json{
-            {"latest_slot", st.latest_slot},
-            {"disk_bytes_total", st.disk_bytes_total},
-            {"max_disk_bytes", st.max_disk_bytes},
-            {"live_accounts", st.live_accounts},
-            {"tx_count", st.tx_count},
-            {"history_rows", st.history_rows},
-            {"slot_events", st.slot_events},
-            {"dirty_count", st.dirty_count},
-            {"pruned_rows_total", st.pruned_rows_total},
-            {"txs_seen", rm.txs_seen},
-            {"txs_rejected_consensus", rm.txs_rejected_consensus},
-            {"txs_replayed_local", rm.txs_replayed_local},
-            {"txs_dirty_skipped_offline", rm.txs_dirty_skipped_offline},
-            {"dirty_write_hits", rm.dirty_write_hits},
-            {"rpc_refresh_batches", rm.rpc_refresh_batches},
-            {"slot_gaps_detected", rm.slot_gaps_detected},
-            {"llm_loaded", llm_ && llm_->is_loaded()},
-            {"llm_backend", llm_ ? llm_->backend_name() : "disabled"},
-        }.dump();
-        write_http_response(fd, 200, "application/json", b);
-        record_meter(dec.subject_id, "http", req.path, b.size(), 0, 0, "local");
-        ::close(fd);
-        return;
-    }
-
-    // NDJSON / SSE stream endpoints (`/stream`, `/x402/stream`) with `from_slot` replay.
-    bool is_stream = false;
-    for (const auto& sp : cfg_.stream_paths) {
-        if (req.path == sp) { is_stream = true; break; }
-    }
-    if (is_stream) {
-        uint64_t from_slot = parse_query_u64(req.query, "from_slot", 0);
-        uint64_t limit = parse_query_u64(req.query, "limit", 100);
-        auto events = store_.events_from_slot(from_slot, static_cast<size_t>(std::min<uint64_t>(limit, 1000)));
-        std::ostringstream oss;
-        for (const auto& ev : events) {
-            oss << json{
-                {"slot", ev.slot},
-                {"block_id", enc::to_hex(ev.block_id.data(), 32)},
-                {"program_id", enc::pubkey_to_b58(ev.program_id)},
-                {"signature", enc::sig_to_b58(ev.signature)},
-                {"kind", ev.kind},
-                {"verified_consensus", ev.verified_consensus},
-                {"summary", json::parse(ev.summary_json, nullptr, false)},
-            }.dump() << "\n";
+        if (mode == 0) {
+            int status = 200;
+            std::vector<std::pair<std::string, std::string>> rh;
+            std::string resp = handle_rpc_json(req.body, req.headers, "tcp", status, rh);
+            if (!write_http_response(fd, status, "application/json", resp, rh, ka) || !ka) break;
+            continue;
         }
-        std::string body = oss.str();
-        write_http_response(fd, 200, "application/x-ndjson", body);
-        record_meter(dec.subject_id, "sse", req.path, body.size(), events.size(), 0, "locally-replayed");
-        ::close(fd);
-        return;
-    }
 
-    if (req.path == "/v1/extract" && req.method == "POST") {
-        if (!llm_ || !llm_->is_loaded()) {
-            write_http_response(fd, 503, "application/json", R"({"error":"llm not enabled/loaded"})");
-            ::close(fd);
-            return;
+        // Mode 2: HTTP / AI / SSE stream server
+        AccessDecision dec = gate_->authorize({"http", req.path, "tcp", req.headers});
+        if (!dec.allowed) {
+            if (!write_http_response(fd, dec.http_status, "application/json", dec.challenge_body, dec.challenge_headers, ka) || !ka) break;
+            continue;
         }
-        auto j = json::parse(req.body, nullptr, false);
-        std::string prompt = j.value("prompt", "");
-        std::string grammar = j.value("grammar", "");
-        auto res = llm_->extract_structured(prompt, grammar, 256);
-        std::string out = json{{"ok", res.ok}, {"output", res.text}, {"tokens", res.tokens_generated}, {"error", res.error}}.dump();
-        write_http_response(fd, res.ok ? 200 : 500, "application/json", out);
-        record_meter(dec.subject_id, "http", req.path, out.size(), 0, res.tokens_generated, "llm");
-        ::close(fd);
-        return;
-    }
 
-    if (req.path == "/v1/chat/completions" && req.method == "POST") {
-        if (!llm_ || !llm_->is_loaded()) {
-            write_http_response(fd, 503, "application/json", R"({"error":"llm not enabled/loaded"})");
-            ::close(fd);
-            return;
+        if (req.path == "/health") {
+            auto hs = check_health(store_.stats().latest_slot);
+            std::string b = json{
+                {"status", hs.healthy ? "ok" : "behind"},
+                {"healthy", hs.healthy},
+                {"local_slot", hs.local_slot},
+                {"upstream_slot", hs.upstream_slot},
+                {"slots_behind", hs.slots_behind},
+                {"meta_sync_age_ms", hs.sync_age_ms},
+                {"reason", hs.reason},
+            }.dump();
+            record_meter(dec.subject_id, "http", req.path, b.size(), 0, 0, "local");
+            if (!write_http_response(fd, hs.healthy ? 200 : 503, "application/json", b, {}, ka) || !ka) break;
+            continue;
         }
-        auto j = json::parse(req.body, nullptr, false);
-        std::string prompt;
-        if (j.contains("messages") && j["messages"].is_array()) {
-            for (const auto& m : j["messages"]) {
-                prompt += m.value("role", "user") + ": " + m.value("content", "") + "\n";
+        if (req.path == "/status") {
+            auto st = store_.stats();
+            auto rm = runtime_.metrics();
+            auto hs = check_health(st.latest_slot);
+            std::string b = json{
+                {"healthy", hs.healthy},
+                {"latest_slot", st.latest_slot},
+                {"upstream_slot", hs.upstream_slot},
+                {"slots_behind", hs.slots_behind},
+                {"meta_sync_age_ms", hs.sync_age_ms},
+                {"block_height", st.block_height},
+                {"disk_bytes_total", st.disk_bytes_total},
+                {"max_disk_bytes", st.max_disk_bytes},
+                {"live_accounts", st.live_accounts},
+                {"tx_count", st.tx_count},
+                {"history_rows", st.history_rows},
+                {"slot_events", st.slot_events},
+                {"dirty_count", st.dirty_count},
+                {"pruned_rows_total", st.pruned_rows_total},
+                {"txs_seen", rm.txs_seen},
+                {"txs_rejected_consensus", rm.txs_rejected_consensus},
+                {"txs_replayed_local", rm.txs_replayed_local},
+                {"txs_dirty_skipped_offline", rm.txs_dirty_skipped_offline},
+                {"dirty_write_hits", rm.dirty_write_hits},
+                {"rpc_refresh_batches", rm.rpc_refresh_batches},
+                {"slot_gaps_detected", rm.slot_gaps_detected},
+                {"llm_loaded", llm_ && llm_->is_loaded()},
+                {"llm_backend", llm_ ? llm_->backend_name() : "disabled"},
+            }.dump();
+            record_meter(dec.subject_id, "http", req.path, b.size(), 0, 0, "local");
+            if (!write_http_response(fd, 200, "application/json", b, {}, ka) || !ka) break;
+            continue;
+        }
+
+        // NDJSON / SSE stream endpoints (`/stream`, `/x402/stream`) with `from_slot` replay.
+        bool is_stream = false;
+        for (const auto& sp : cfg_.stream_paths) {
+            if (req.path == sp) { is_stream = true; break; }
+        }
+        if (is_stream) {
+            uint64_t from_slot = parse_query_u64(req.query, "from_slot", 0);
+            uint64_t limit = parse_query_u64(req.query, "limit", 100);
+            auto events = store_.events_from_slot(from_slot, static_cast<size_t>(std::min<uint64_t>(limit, 1000)));
+            std::ostringstream oss;
+            for (const auto& ev : events) {
+                oss << json{
+                    {"slot", ev.slot},
+                    {"block_id", enc::to_hex(ev.block_id.data(), 32)},
+                    {"program_id", enc::pubkey_to_b58(ev.program_id)},
+                    {"signature", enc::sig_to_b58(ev.signature)},
+                    {"kind", ev.kind},
+                    {"verified_consensus", ev.verified_consensus},
+                    {"summary", json::parse(ev.summary_json, nullptr, false)},
+                }.dump() << "\n";
             }
+            std::string body = oss.str();
+            record_meter(dec.subject_id, "sse", req.path, body.size(), events.size(), 0, "locally-replayed");
+            if (!write_http_response(fd, 200, "application/x-ndjson", body, {}, ka) || !ka) break;
+            continue;
         }
-        auto res = llm_->complete(prompt, j.value("max_tokens", 256));
-        std::string out = json{
-            {"id", "qsol-chat"},
-            {"object", "chat.completion"},
-            {"choices", json::array({{
-                {"index", 0},
-                {"message", {{"role", "assistant"}, {"content", res.text}}},
-                {"finish_reason", "stop"},
-            }})},
-            {"usage", {{"completion_tokens", res.tokens_generated}}},
-        }.dump();
-        write_http_response(fd, res.ok ? 200 : 500, "application/json", out);
-        record_meter(dec.subject_id, "http", req.path, out.size(), 0, res.tokens_generated, "llm");
-        ::close(fd);
-        return;
-    }
 
-    write_http_response(fd, 404, "application/json", R"({"error":"not found"})");
+        if (req.path == "/v1/extract" && req.method == "POST") {
+            if (!llm_ || !llm_->is_loaded()) {
+                if (!write_http_response(fd, 503, "application/json", R"({"error":"llm not enabled/loaded"})", {}, ka) || !ka) break;
+                continue;
+            }
+            auto j = json::parse(req.body, nullptr, false);
+            std::string prompt = j.value("prompt", "");
+            std::string grammar = j.value("grammar", "");
+            auto res = llm_->extract_structured(prompt, grammar, 256);
+            std::string out = json{{"ok", res.ok}, {"output", res.text}, {"tokens", res.tokens_generated}, {"error", res.error}}.dump();
+            record_meter(dec.subject_id, "http", req.path, out.size(), 0, res.tokens_generated, "llm");
+            if (!write_http_response(fd, res.ok ? 200 : 500, "application/json", out, {}, ka) || !ka) break;
+            continue;
+        }
+
+        if (req.path == "/v1/chat/completions" && req.method == "POST") {
+            if (!llm_ || !llm_->is_loaded()) {
+                if (!write_http_response(fd, 503, "application/json", R"({"error":"llm not enabled/loaded"})", {}, ka) || !ka) break;
+                continue;
+            }
+            auto j = json::parse(req.body, nullptr, false);
+            std::string prompt;
+            if (j.contains("messages") && j["messages"].is_array()) {
+                for (const auto& m : j["messages"]) {
+                    prompt += m.value("role", "user") + ": " + m.value("content", "") + "\n";
+                }
+            }
+            auto res = llm_->complete(prompt, j.value("max_tokens", 256));
+            std::string out = json{
+                {"id", "qsol-chat"},
+                {"object", "chat.completion"},
+                {"choices", json::array({{
+                    {"index", 0},
+                    {"message", {{"role", "assistant"}, {"content", res.text}}},
+                    {"finish_reason", "stop"},
+                }})},
+                {"usage", {{"completion_tokens", res.tokens_generated}}},
+            }.dump();
+            record_meter(dec.subject_id, "http", req.path, out.size(), 0, res.tokens_generated, "llm");
+            if (!write_http_response(fd, res.ok ? 200 : 500, "application/json", out, {}, ka) || !ka) break;
+            continue;
+        }
+
+        if (!write_http_response(fd, 404, "application/json", R"({"error":"not found"})", {}, ka) || !ka) break;
+    }
     ::close(fd);
 }
 
-bool ApiServer::send_ws_text(WsSubscription& sub, const std::string& text) {
-    std::lock_guard<std::mutex> lk(sub.write_mu);
-    if (!sub.alive || sub.fd < 0) return false;
-    bool ok = send_ws_frame_raw(sub.fd, 0x1, text);
-    if (!ok) sub.alive = false;
+void ApiServer::prune_dead_ws_locked() {
+    ws_subs_.erase(std::remove_if(ws_subs_.begin(), ws_subs_.end(),
+                                  [](const std::shared_ptr<WsSubscription>& s) {
+                                      return !s->alive.load() || !s->conn || !s->conn->alive.load();
+                                  }),
+                   ws_subs_.end());
+    ws_conns_.erase(std::remove_if(ws_conns_.begin(), ws_conns_.end(),
+                                   [](const std::shared_ptr<WsConn>& c) {
+                                       return !c->alive.load();
+                                   }),
+                    ws_conns_.end());
+}
+
+bool ApiServer::send_ws_frame(WsConn& conn, uint8_t opcode, const std::string& payload) {
+    std::lock_guard<std::mutex> lk(conn.write_mu);
+    if (!conn.alive.load() || conn.fd < 0) return false;
+    bool ok = send_ws_frame_raw(conn.fd, opcode, payload);
+    if (!ok) conn.alive.store(false);
     return ok;
 }
 
+bool ApiServer::send_ws_text(WsSubscription& sub, const std::string& text) {
+    auto conn = sub.conn;
+    if (!sub.alive.load() || !conn) return false;
+    if (!send_ws_frame(*conn, 0x1, text)) {
+        sub.alive.store(false);
+        return false;
+    }
+    return true;
+}
+
+void ApiServer::ws_ping_loop() {
+    while (running_.load()) {
+        // Send keepalive pings every 25s (sleep in 100ms chunks so stop() exits promptly).
+        for (int i = 0; i < 250 && running_.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!running_.load()) break;
+        std::vector<std::shared_ptr<WsConn>> snap;
+        {
+            std::lock_guard<std::mutex> lk(ws_mu_);
+            prune_dead_ws_locked();
+            snap = ws_conns_;
+        }
+        for (auto& c : snap) {
+            if (c->alive.load()) send_ws_frame(*c, 0x9, "qsol");
+        }
+    }
+}
+
 void ApiServer::handle_ws_conn(int fd) {
+    set_tcp_socket_opts(fd, 90, 15);
     ParsedHttpRequest req;
     if (!read_http_request(fd, req)) { ::close(fd); return; }
 
     auto dec = gate_->authorize({"ws", req.path, "tcp", req.headers});
     if (!dec.allowed) {
-        write_http_response(fd, dec.http_status, "application/json", dec.challenge_body, dec.challenge_headers);
+        write_http_response(fd, dec.http_status, "application/json", dec.challenge_body, dec.challenge_headers, false);
         ::close(fd);
         return;
     }
 
     auto key = find_header(req.headers, "sec-websocket-key");
     if (!key) {
-        write_http_response(fd, 400, "text/plain", "Missing Sec-WebSocket-Key");
+        write_http_response(fd, 400, "text/plain", "Missing Sec-WebSocket-Key", {}, false);
         ::close(fd);
         return;
     }
@@ -994,8 +1281,50 @@ void ApiServer::handle_ws_conn(int fd) {
     std::string hs = oss.str();
     if (!send_all(fd, hs.data(), hs.size())) { ::close(fd); return; }
 
-    std::string msg;
-    while (running_.load() && recv_ws_text_frame(fd, msg)) {
+    auto conn = std::make_shared<WsConn>();
+    conn->fd = fd;
+    conn->last_rx_ms.store(now_ms());
+    {
+        std::lock_guard<std::mutex> lk(ws_mu_);
+        ws_conns_.push_back(conn);
+    }
+
+    WsFrame frame;
+    std::string frag_buf;
+    bool in_text_frag = false;
+    while (running_.load() && conn->alive.load() && recv_ws_frame(fd, frame)) {
+        conn->last_rx_ms.store(now_ms());
+        if (frame.opcode == 0x8) { // close
+            send_ws_frame(*conn, 0x8, {});
+            break;
+        }
+        if (frame.opcode == 0x9) { // ping -> pong (under conn->write_mu!)
+            send_ws_frame(*conn, 0xA, frame.payload);
+            continue;
+        }
+        if (frame.opcode == 0xA || frame.opcode == 0x2) { // pong or binary: keep alive
+            continue;
+        }
+        std::string msg;
+        if (frame.opcode == 0x1) {
+            if (frame.fin) {
+                msg = std::move(frame.payload);
+            } else {
+                frag_buf = std::move(frame.payload);
+                in_text_frag = true;
+                continue;
+            }
+        } else if (frame.opcode == 0x0 && in_text_frag) {
+            if (frag_buf.size() + frame.payload.size() > 2U * 1024U * 1024U) break;
+            frag_buf.append(frame.payload);
+            if (!frame.fin) continue;
+            msg = std::move(frag_buf);
+            frag_buf.clear();
+            in_text_frag = false;
+        } else {
+            continue;
+        }
+
         if (msg.empty()) continue;
         auto j = json::parse(msg, nullptr, false);
         if (!j.is_object()) continue;
@@ -1009,7 +1338,7 @@ void ApiServer::handle_ws_conn(int fd) {
             auto sub = std::make_shared<WsSubscription>();
             sub->id = next_sub_id_.fetch_add(1);
             sub->kind = method;
-            sub->fd = fd;
+            sub->conn = conn;
             if (!params.empty() && params[0].is_string()) {
                 sub->filter_key = params[0].get<std::string>();
             } else if (method == "logsSubscribe" && !params.empty() && params[0].is_object() &&
@@ -1019,26 +1348,38 @@ void ApiServer::handle_ws_conn(int fd) {
             }
             {
                 std::lock_guard<std::mutex> lk(ws_mu_);
+                prune_dead_ws_locked();
                 ws_subs_.push_back(sub);
             }
-            send_ws_frame_raw(fd, 0x1, json{{"jsonrpc", "2.0"}, {"result", sub->id}, {"id", id}}.dump());
+            send_ws_frame(*conn, 0x1, json{{"jsonrpc", "2.0"}, {"result", sub->id}, {"id", id}}.dump());
         } else if (method.find("Unsubscribe") != std::string::npos && !params.empty() && params[0].is_number_unsigned()) {
             uint64_t target = params[0].get<uint64_t>();
-            std::lock_guard<std::mutex> lk(ws_mu_);
-            for (auto& s : ws_subs_) {
-                if (s->id == target && s->fd == fd) s->alive = false;
+            {
+                std::lock_guard<std::mutex> lk(ws_mu_);
+                for (auto& s : ws_subs_) {
+                    if (s->id == target && s->conn == conn) s->alive.store(false);
+                }
+                prune_dead_ws_locked();
             }
-            send_ws_frame_raw(fd, 0x1, json{{"jsonrpc", "2.0"}, {"result", true}, {"id", id}}.dump());
+            send_ws_frame(*conn, 0x1, json{{"jsonrpc", "2.0"}, {"result", true}, {"id", id}}.dump());
         }
     }
 
+    conn->alive.store(false);
+    {
+        std::lock_guard<std::mutex> wlk(conn->write_mu);
+        if (conn->fd >= 0) {
+            ::close(conn->fd);
+            conn->fd = -1;
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(ws_mu_);
         for (auto& s : ws_subs_) {
-            if (s->fd == fd) { s->alive = false; s->fd = -1; }
+            if (s->conn == conn) { s->alive.store(false); s->conn.reset(); }
         }
+        prune_dead_ws_locked();
     }
-    ::close(fd);
 }
 
 void ApiServer::on_verified_event(const VerifiedEvent& ev) {
@@ -1047,36 +1388,55 @@ void ApiServer::on_verified_event(const VerifiedEvent& ev) {
         std::lock_guard<std::mutex> lk(ws_mu_);
         snap = ws_subs_;
     }
+    bool slot_advanced = false;
+    uint64_t prev_slot = last_notified_slot_.load();
+    while (ev.slot > prev_slot) {
+        if (last_notified_slot_.compare_exchange_weak(prev_slot, ev.slot)) {
+            slot_advanced = true;
+            last_seen_local_slot_.store(ev.slot);
+            last_local_advance_ms_.store(now_ms());
+            break;
+        }
+    }
     std::string pid_b58 = enc::pubkey_to_b58(ev.program_id);
     std::string sig_b58 = enc::sig_to_b58(ev.signature);
     for (auto& s : snap) {
-        if (!s->alive) continue;
+        if (!s->alive.load() || !s->conn || !s->conn->alive.load()) continue;
         bool match = false;
         std::string notif_method;
         json val;
-        if (s->kind == "slotSubscribe") {
+        if (s->kind == "slotSubscribe" && slot_advanced) {
             match = true;
             notif_method = "slotNotification";
             val = {{"slot", ev.slot}, {"parent", ev.slot > 0 ? ev.slot - 1 : 0}, {"root", ev.slot}};
         } else if (s->kind == "programSubscribe" && (s->filter_key.empty() || s->filter_key == pid_b58)) {
             match = true;
             notif_method = "programNotification";
-            val = json::parse(ev.summary_json, nullptr, false);
+            auto parsed_sum = json::parse(ev.summary_json, nullptr, false);
+            val = parsed_sum.is_discarded() ? json::object() : std::move(parsed_sum);
         } else if (s->kind == "logsSubscribe" && ev.kind == "tx" &&
                    (s->filter_key.empty() || s->filter_key == "all" || s->filter_key == pid_b58 ||
                     ev.summary_json.find(s->filter_key) != std::string::npos)) {
             match = true;
             notif_method = "logsNotification";
             json logs_arr = json::array();
+            json err_val = nullptr;
             if (auto tx = store_.get_transaction(ev.signature)) {
                 auto parsed_logs = json::parse(tx->logs_json, nullptr, false);
                 if (parsed_logs.is_array()) logs_arr = std::move(parsed_logs);
+                auto parsed_err = json::parse(tx->error_json, nullptr, false);
+                if (!parsed_err.is_discarded()) err_val = std::move(parsed_err);
             }
-            val = {{"signature", sig_b58}, {"err", nullptr}, {"logs", std::move(logs_arr)}};
+            val = {{"signature", sig_b58}, {"err", std::move(err_val)}, {"logs", std::move(logs_arr)}};
         } else if (s->kind == "signatureSubscribe" && s->filter_key == sig_b58) {
             match = true;
             notif_method = "signatureNotification";
-            val = {{"err", nullptr}};
+            json err_val = nullptr;
+            if (auto tx = store_.get_transaction(ev.signature)) {
+                auto parsed_err = json::parse(tx->error_json, nullptr, false);
+                if (!parsed_err.is_discarded()) err_val = std::move(parsed_err);
+            }
+            val = {{"err", std::move(err_val)}};
         }
         if (match) {
             std::string frame = json{
@@ -1098,7 +1458,7 @@ void ApiServer::on_account_update(const AccountRecord& acct) {
     }
     std::string pk_b58 = enc::pubkey_to_b58(acct.pubkey);
     for (auto& s : snap) {
-        if (!s->alive || s->kind != "accountSubscribe") continue;
+        if (!s->alive.load() || !s->conn || !s->conn->alive.load() || s->kind != "accountSubscribe") continue;
         if (!s->filter_key.empty() && s->filter_key != pk_b58) continue;
         std::string frame = json{
             {"jsonrpc", "2.0"},

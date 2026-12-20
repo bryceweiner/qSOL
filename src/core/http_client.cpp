@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
 #include <netdb.h>
 #include <sstream>
@@ -22,9 +23,14 @@ std::string to_lower(std::string s) {
 
 bool send_all(int fd, SSL* ssl, const char* data, size_t len) {
     size_t off = 0;
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
     while (off < len) {
         ssize_t n = ssl ? SSL_write(ssl, data + off, static_cast<int>(len - off))
-                        : ::send(fd, data + off, len - off, 0);
+                        : ::send(fd, data + off, len - off, flags);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         off += static_cast<size_t>(n);
     }
@@ -51,14 +57,22 @@ bool parse_url(const std::string& url_in, bool& use_tls, std::string& host, uint
         auto close = hostport.find(']');
         if (close == std::string::npos) return false;
         host = hostport.substr(1, close - 1);
-        port = (close + 1 < hostport.size() && hostport[close + 1] == ':')
-            ? static_cast<uint16_t>(std::stoi(hostport.substr(close + 2)))
-            : (use_tls ? 443 : 80);
+        try {
+            port = (close + 1 < hostport.size() && hostport[close + 1] == ':')
+                ? static_cast<uint16_t>(std::stoi(hostport.substr(close + 2)))
+                : (use_tls ? 443 : 80);
+        } catch (...) {
+            return false;
+        }
     } else {
         auto colon = hostport.rfind(':');
         if (colon != std::string::npos) {
             host = hostport.substr(0, colon);
-            port = static_cast<uint16_t>(std::stoi(hostport.substr(colon + 1)));
+            try {
+                port = static_cast<uint16_t>(std::stoi(hostport.substr(colon + 1)));
+            } catch (...) {
+                return false;
+            }
         } else {
             host = hostport;
             port = use_tls ? 443 : 80;
@@ -123,6 +137,10 @@ HttpResponse post_json(const std::string& url, const std::string& json_body, int
         tv.tv_sec = timeout_sec;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#ifdef SO_NOSIGPIPE
+        int nosig = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
         if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
         ::close(fd);
         fd = -1;
@@ -169,10 +187,38 @@ HttpResponse post_json(const std::string& url, const std::string& json_body, int
 
     std::string raw;
     char buf[8192];
+    size_t header_end = std::string::npos;
+    size_t content_length = 0;
+    bool has_content_length = false;
+    bool is_chunked = false;
     while (raw.size() < 32U * 1024U * 1024U) {
         ssize_t n = ssl ? SSL_read(ssl, buf, sizeof(buf)) : ::recv(fd, buf, sizeof(buf), 0);
+        if (n < 0 && !ssl && errno == EINTR) continue;
         if (n <= 0) break;
         raw.append(buf, static_cast<size_t>(n));
+        if (header_end == std::string::npos) {
+            header_end = raw.find("\r\n\r\n");
+            if (header_end != std::string::npos) {
+                std::istringstream hs(raw.substr(0, header_end));
+                std::string hl;
+                while (std::getline(hs, hl)) {
+                    std::string low = to_lower(hl);
+                    if (low.find("transfer-encoding:") == 0 && low.find("chunked") != std::string::npos) {
+                        is_chunked = true;
+                    } else if (low.find("content-length:") == 0) {
+                        try {
+                            content_length = static_cast<size_t>(std::stoull(hl.substr(15)));
+                            has_content_length = true;
+                        } catch (...) {}
+                    }
+                }
+            }
+        }
+        if (header_end != std::string::npos) {
+            size_t body_have = raw.size() - (header_end + 4);
+            if (has_content_length && !is_chunked && body_have >= content_length) break;
+            if (is_chunked && raw.find("\r\n0\r\n\r\n", header_end + 4) != std::string::npos) break;
+        }
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
     ::close(fd);

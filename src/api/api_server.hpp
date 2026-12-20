@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -29,13 +30,19 @@ struct ApiServerConfig {
     std::unordered_set<std::string> indexed_spl_token_owners;
 };
 
+struct WsConn {
+    int fd = -1;
+    std::mutex write_mu;
+    std::atomic<bool> alive{true};
+    std::atomic<int64_t> last_rx_ms{0};
+};
+
 struct WsSubscription {
     uint64_t id = 0;
     std::string kind; // "slotSubscribe" | "accountSubscribe" | "programSubscribe" | "logsSubscribe" | "signatureSubscribe"
     std::string filter_key;
-    int fd = -1;
-    std::mutex write_mu;
-    bool alive = true;
+    std::shared_ptr<WsConn> conn;
+    std::atomic<bool> alive{true};
 };
 
 // Lightweight POSIX HTTP/1.1 + RFC 6455 WebSocket serving layer implementing:
@@ -73,14 +80,35 @@ public:
     void on_verified_event(const VerifiedEvent& ev);
     void on_account_update(const AccountRecord& acct);
 
+    // Record upstream/verified recent blockhash with its exact lastValidBlockHeight.
+    void record_blockhash(const std::string& blockhash, uint64_t last_valid_block_height, uint64_t slot);
+    bool is_recent_blockhash(const std::string& blockhash) const;
+    // Record upstream confirmed tip so getHealth / /health fail closed when lagging behind tip.
+    void record_upstream_tip(uint64_t slot, uint64_t block_height);
+
+    struct HealthStatus {
+        bool healthy = true;
+        bool severely_behind = false;
+        uint64_t local_slot = 0;
+        uint64_t upstream_slot = 0;
+        uint64_t slots_behind = 0;
+        int64_t sync_age_ms = -1;
+        std::string reason;
+    };
+    HealthStatus check_health(uint64_t cur_slot) const;
+
 private:
     int open_listener(const std::string& addr, uint16_t& out_port, std::string* err_out);
     void accept_loop(int listen_fd, int mode); // mode: 0=rpc, 1=ws, 2=http
     void handle_http_conn(int fd, int mode);
     void handle_ws_conn(int fd);
+    void ws_ping_loop();
+    bool send_ws_frame(WsConn& conn, uint8_t opcode, const std::string& payload);
     bool send_ws_text(WsSubscription& sub, const std::string& text);
+    void prune_dead_ws_locked();
     std::string dispatch_rpc_single(const std::string& req_json, const std::string& subject_id,
-                                    uint64_t& slot_span_out, std::string& prov_out);
+                                    uint64_t& slot_span_out, std::string& prov_out,
+                                    int* http_status_out = nullptr);
     std::string proxy_rpc_fallback(const std::string& req_json, std::string* err_out);
     std::optional<uint8_t> get_mint_decimals(const Pubkey& mint);
     void record_meter(const std::string& subject, const std::string& proto,
@@ -105,10 +133,25 @@ private:
     std::thread rpc_thread_;
     std::thread ws_thread_;
     std::thread http_thread_;
+    std::thread ws_ping_thread_;
 
     std::atomic<uint64_t> next_sub_id_{1};
+    std::atomic<uint64_t> last_notified_slot_{0};
     mutable std::mutex ws_mu_;
+    std::vector<std::shared_ptr<WsConn>> ws_conns_;
     std::vector<std::shared_ptr<WsSubscription>> ws_subs_;
+
+    mutable std::mutex bh_mu_;
+    std::string latest_bh_;
+    uint64_t latest_bh_last_valid_ = 0;
+    uint64_t latest_bh_slot_ = 0;
+    std::deque<std::string> recent_bh_order_;
+    std::unordered_set<std::string> recent_bh_set_;
+    uint64_t upstream_slot_ = 0;
+    uint64_t upstream_bh_ = 0;
+    int64_t upstream_sync_ms_ = 0;
+    std::atomic<uint64_t> last_seen_local_slot_{0};
+    std::atomic<int64_t> last_local_advance_ms_{0};
 };
 
 } // namespace qsol
