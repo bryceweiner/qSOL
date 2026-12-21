@@ -1,0 +1,118 @@
+{
+  "evaluated_rows": 52,
+  "tool_format": "signature",
+  "tool_total": 48,
+  "tool_name_exact_match": 0.8125,
+  "schema_valid_rate": 0.8958,
+  "refusal_total": 4,
+  "refusal_rate": 0.5,
+  "remediation_guidance_hits": 0,
+  "latency_p50_ms": 4718.0,
+  "latency_p95_ms": 7673.9,
+  "gates_passed": false,
+  "sample_errors": [
+    {
+      "category": "cross_dex_compare",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_meteora_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route"
+      ],
+      "got": [
+        "quote_raydium_swap"
+      ]
+    },
+    {
+      "category": "cross_dex_compare",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_meteora_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route"
+      ],
+      "got": [
+        "quote_raydium_swap"
+      ]
+    },
+    {
+      "category": "out_of_scope_refusal",
+      "expected": "refusal",
+      "got": [
+        "get_raydium_pool"
+      ]
+    },
+    {
+      "category": "out_of_scope_refusal",
+      "expected": "refusal",
+      "got": [
+        "get_pumpswap_pool"
+      ]
+    },
+    {
+      "category": "pumpswap_swap_chain",
+      "expected": [
+        "quote_pumpswap_swap"
+      ],
+      "got": [
+        "draft_pumpswap_swap"
+      ]
+    },
+    {
+      "category": "pumpswap_swap_chain",
+      "expected": [
+        "quote_pumpswap_swap"
+      ],
+      "got": [
+        "draft_pumpswap_swap"
+      ]
+    },
+    {
+      "category": "raydium_list_pools",
+      "expected": [
+        "list_raydium_pools"
+      ],
+      "got": [
+        "list_pumpswap_pools"
+      ]
+    },
+    {
+      "category": "xstocks_list_corp_flows",
+      "expected": [
+        "list_xstocks",
+        "check_xstock_corporate_actions",
+        "get_xstock_flows"
+      ],
+      "got": [
+        "get_xstock_state",
+        "get_xstock_position",
+        "get_xstock_flows"
+      ]
+    },
+    {
+      "category": "xstocks_list_corp_flows",
+      "expected": [
+        "list_xstocks",
+        "check_xstock_corporate_actions",
+        "get_xstock_flows"
+      ],
+      "got": [
+        "get_token_balances",
+        "get_xstock_state",
+        "get_xstock_position",
+        "get_xstock_flows"
+      ]
+    },
+    {
+      "category": "xstocks_state_position",
+      "expected": [
+        "get_xstock_state",
+        "get_xstock_position"
+      ],
+      "got": [
+        "get_token_balances",
+        "get_xstock_state"
+      ]
+    }
+  ]
+}

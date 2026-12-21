@@ -1,0 +1,59 @@
+# Draft QwenSOL Program Profile: xStocks (Backed Finance Token-2022)
+# Copy into QwenSOL repo profiles/xstocks.toml for Backed Finance xStocks indexing.
+# NOTE: Verify active xStocks mint list and Token-2022 extension configs on mainnet.
+
+[profile]
+name = "xstocks"
+description = "Purpose-scoped Backed Finance xStocks Token-2022 monitor tracking ScaledUiAmount multipliers, corporate actions, flows, and policy-gated transfers."
+enabled_tools = [
+  "get_slot_status", "get_account_info", "get_token_balances",
+  "get_tx_summary", "get_recent_events", "decode_instruction",
+  "list_xstocks", "get_xstock_state", "get_xstock_position",
+  "get_xstock_flows", "check_xstock_corporate_actions",
+  "draft_xstock_transfer", "simulate_tx_plan", "request_sign_and_send",
+]
+
+[[programs]]
+id = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+alias = "token-2022-xstocks"
+max_disk_gb = 20
+# Restrict Token-2022 ingestion to watched xStock mints only (never retain all Token-2022 traffic!).
+filter_mints = [
+  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", # AAPLx
+  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", # TSLAx
+  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", # NVDAx
+  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W", # SPYx
+  "XsueG8BtpquVJX9LVLLEGuViXUungE6WmK5YZ3p3bd1", # CRCLx
+]
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[views.xstocks]
+materialize_mints = true
+materialize_flows = true
+track_scaled_ui_multiplier = true
+track_authority_rotations = true
+track_freeze_and_pause_events = true
+
+[signer_policy]
+# External signer only — zero keys inside qsol.
+mode = "confirm-always"
+allow_mints = [
+  "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
+  "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+  "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
+  "XsueG8BtpquVJX9LVLLEGuViXUungE6WmK5YZ3p3bd1",
+]
+require_passing_simulation = true
+block_on_paused_or_frozen = true
+
+[llm]
+lora_adapter = "/mnt/qsol-nvme/models/qsol-pumpswap-xstocks-lora.gguf"
+enable_thinking = false
+
+[[pipelines]]
+name = "xstocks_corporate_action_stream"
+on_instruction = ["update_multiplier", "set_authority", "freeze_account", "thaw_account", "pause"]
+compact_format = "s={slot} xs={ticker} ev={event} mult={multiplier} auth={auth8}"
+schema = "{ risk: 'low'|'elevated'|'critical', action_type: string, alert: bool }"
+sink = "sse:///stream"

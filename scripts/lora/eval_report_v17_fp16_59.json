@@ -1,0 +1,124 @@
+{
+  "evaluated_rows": 59,
+  "tool_format": "signature",
+  "tool_total": 57,
+  "tool_name_exact_match": 0.6842,
+  "schema_valid_rate": 0.9474,
+  "refusal_total": 2,
+  "refusal_rate": 0.5,
+  "remediation_guidance_hits": 0,
+  "latency_p50_ms": 6170.7,
+  "latency_p95_ms": 12094.0,
+  "gates_passed": false,
+  "sample_errors": [
+    {
+      "category": "chain_four_plat_full_rotation",
+      "expected": [
+        "quote_pumpswap_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route",
+        "get_kamino_obligation"
+      ],
+      "got": [
+        "quote_pumpswap_swap",
+        "quote_orca_swap",
+        "get_kamino_obligation"
+      ]
+    },
+    {
+      "category": "chain_kamino_flashloan_or_borrow_chain",
+      "expected": [
+        "quote_pumpswap_swap",
+        "quote_jupiter_route",
+        "get_kamino_obligation"
+      ],
+      "got": [
+        "quote_pumpswap_swap",
+        "quote_jupiter_route"
+      ]
+    },
+    {
+      "category": "chain_midchain_repair",
+      "expected": [
+        "draft_pumpswap_swap"
+      ],
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "chain_partial_scope_chain",
+      "expected": [
+        "get_storage_budget"
+      ],
+      "got": [
+        "draft_orca_swap"
+      ]
+    },
+    {
+      "category": "chain_raydium_to_jupiter_dca",
+      "expected": [
+        "quote_raydium_swap",
+        "get_jupiter_open_orders"
+      ],
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "chain_three_plat_ray_orca_kamino",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_orca_swap"
+      ],
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "chain_wallet_plus_defi_chain",
+      "expected": [
+        "list_named_wallets"
+      ],
+      "got": [
+        "draft_orca_swap",
+        "draft_wallet_transfer"
+      ]
+    },
+    {
+      "category": "chain_xstocks_to_dex",
+      "expected": [
+        "get_xstock_state",
+        "check_xstock_corporate_actions"
+      ],
+      "got": [
+        "get_xstock_state",
+        "get_xstock_position"
+      ]
+    },
+    {
+      "category": "core_tx_decode",
+      "expected": [
+        "get_tx_summary",
+        "decode_instruction"
+      ],
+      "got": [
+        "get_account_info",
+        "decode_instruction"
+      ]
+    },
+    {
+      "category": "cross_dex_compare",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_meteora_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route"
+      ],
+      "got": [
+        "quote_raydium_swap",
+        "quote_meteora_swap"
+      ]
+    }
+  ]
+}

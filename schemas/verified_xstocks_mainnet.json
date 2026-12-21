@@ -1,0 +1,175 @@
+{
+  "slot": 483419120,
+  "mints": {
+    "AAPLx": {
+      "mint": "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
+      "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "decimals": 8,
+      "supply": "15376010749090",
+      "isInitialized": true,
+      "mintAuthority": "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj",
+      "freezeAuthority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+      "extensions": [
+        "metadataPointer",
+        "permanentDelegate",
+        "defaultAccountState",
+        "scaledUiAmountConfig",
+        "pausableConfig",
+        "confidentialTransferMint",
+        "transferHook",
+        "tokenMetadata"
+      ],
+      "scaledUiAmountConfig": {
+        "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+        "multiplier": "1.0032690125398187",
+        "newMultiplier": "1.0038023030588032",
+        "newMultiplierEffectiveTimestamp": 1794447000
+      },
+      "pausableConfig": {
+        "authority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+        "paused": false
+      },
+      "transferHook": {
+        "authority": "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC",
+        "programId": null
+      },
+      "transferFeeConfig": null
+    },
+    "TSLAx": {
+      "mint": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+      "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "decimals": 8,
+      "supply": "22963254501742",
+      "isInitialized": true,
+      "mintAuthority": "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj",
+      "freezeAuthority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+      "extensions": [
+        "metadataPointer",
+        "permanentDelegate",
+        "defaultAccountState",
+        "scaledUiAmountConfig",
+        "pausableConfig",
+        "confidentialTransferMint",
+        "transferHook",
+        "tokenMetadata"
+      ],
+      "scaledUiAmountConfig": {
+        "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+        "multiplier": "1",
+        "newMultiplier": "1",
+        "newMultiplierEffectiveTimestamp": 0
+      },
+      "pausableConfig": {
+        "authority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+        "paused": false
+      },
+      "transferHook": {
+        "authority": "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC",
+        "programId": null
+      },
+      "transferFeeConfig": null
+    },
+    "NVDAx": {
+      "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+      "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "decimals": 8,
+      "supply": "75218122142935",
+      "isInitialized": true,
+      "mintAuthority": "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj",
+      "freezeAuthority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+      "extensions": [
+        "metadataPointer",
+        "permanentDelegate",
+        "defaultAccountState",
+        "scaledUiAmountConfig",
+        "pausableConfig",
+        "confidentialTransferMint",
+        "transferHook",
+        "tokenMetadata"
+      ],
+      "scaledUiAmountConfig": {
+        "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+        "multiplier": "1.001701196801074",
+        "newMultiplier": "1.0028200945446666",
+        "newMultiplierEffectiveTimestamp": 1796175000
+      },
+      "pausableConfig": {
+        "authority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+        "paused": false
+      },
+      "transferHook": {
+        "authority": "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC",
+        "programId": null
+      },
+      "transferFeeConfig": null
+    },
+    "SPYx": {
+      "mint": "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
+      "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "decimals": 8,
+      "supply": "9523015281403",
+      "isInitialized": true,
+      "mintAuthority": "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj",
+      "freezeAuthority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+      "extensions": [
+        "metadataPointer",
+        "permanentDelegate",
+        "defaultAccountState",
+        "scaledUiAmountConfig",
+        "pausableConfig",
+        "confidentialTransferMint",
+        "transferHook",
+        "tokenMetadata"
+      ],
+      "scaledUiAmountConfig": {
+        "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+        "multiplier": "1.0097654634480615",
+        "newMultiplier": "1.0097654634480615",
+        "newMultiplierEffectiveTimestamp": 1797562800
+      },
+      "pausableConfig": {
+        "authority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+        "paused": false
+      },
+      "transferHook": {
+        "authority": "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC",
+        "programId": null
+      },
+      "transferFeeConfig": null
+    },
+    "CRCLx": {
+      "mint": "XsueG8BtpquVJX9LVLLEGuViXUungE6WmK5YZ3p3bd1",
+      "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "decimals": 8,
+      "supply": "120149311041334",
+      "isInitialized": true,
+      "mintAuthority": "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj",
+      "freezeAuthority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+      "extensions": [
+        "metadataPointer",
+        "permanentDelegate",
+        "defaultAccountState",
+        "scaledUiAmountConfig",
+        "pausableConfig",
+        "confidentialTransferMint",
+        "transferHook",
+        "tokenMetadata"
+      ],
+      "scaledUiAmountConfig": {
+        "authority": "S7vYFFWH6BjJyEsdrPQpqpYTqLTrPRK6KW3VwsJuRaS",
+        "multiplier": "1",
+        "newMultiplier": "1",
+        "newMultiplierEffectiveTimestamp": 0
+      },
+      "pausableConfig": {
+        "authority": "91XxqBuCppj6vL9zTqjB651Fb6GoNgv2NU4o7aAueZ8c",
+        "paused": false
+      },
+      "transferHook": {
+        "authority": "FKyWvdEc677LgDJj7aZaPuq2GAe2RCcdqmk3R2NcoxPC",
+        "programId": null
+      },
+      "transferFeeConfig": null
+    }
+  }
+}

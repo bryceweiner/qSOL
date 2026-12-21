@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.8.0-gemma4",
+  "train": {
+    "rows": 4700,
+    "unique_tools_seen": 65,
+    "missing_tools": [],
+    "gsb_final_rows": 50,
+    "gsb_pct": 1.06
+  },
+  "valid": {
+    "rows": 479,
+    "unique_tools_seen": 65,
+    "missing_tools": [],
+    "gsb_final_rows": 8,
+    "gsb_pct": 1.67
+  },
+  "harness_exclusions": {
+    "prompts": 84,
+    "entities": 15
+  }
+}

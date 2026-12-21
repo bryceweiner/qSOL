@@ -1,0 +1,54 @@
+# Draft QwenSOL Program Profile: PumpSwap (Pump.fun AMM)
+# Copy into QwenSOL repo profiles/pumpswap.toml for PumpSwap indexing.
+# Verify current mainnet IDL before enabling local tx building:
+#   anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA -o idls/pumpswap.json
+
+[profile]
+name = "pumpswap"
+description = "Purpose-scoped PumpSwap AMM pool monitor, quoter, anomaly detector, and policy-gated tx drafter."
+enabled_tools = [
+  "get_slot_status", "get_account_info", "get_token_balances",
+  "get_tx_summary", "get_recent_events", "decode_instruction",
+  "list_pumpswap_pools", "get_pumpswap_pool", "get_pumpswap_swaps",
+  "quote_pumpswap_swap", "draft_pumpswap_swap", "draft_pumpswap_lp",
+  "draft_pumpswap_extend_account", "draft_collect_coin_creator_fee",
+  "detect_pumpswap_anomalies", "simulate_tx_plan", "request_sign_and_send",
+]
+
+[[programs]]
+id = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+alias = "pumpswap"
+idl = "./idls/pumpswap.json"
+max_disk_gb = 40
+external_accounts = [
+  "So11111111111111111111111111111111111111112", # WSOL mint
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", # USDC mint
+]
+save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
+
+[views.pumpswap]
+materialize_pools = true
+materialize_swaps = true
+track_creator_vaults = true
+anomaly_price_impact_bps = 250
+anomaly_window_slots = 150
+
+[signer_policy]
+# External signer only (unix socket daemon or wallet UI) — zero keys inside qsol.
+mode = "confirm-always"
+allow_programs = ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"]
+max_sol_per_tx = 5.0
+max_slippage_bps = 300
+require_passing_simulation = true
+
+[llm]
+lora_adapter = "/mnt/qsol-nvme/models/qsol-pumpswap-xstocks-lora.gguf"
+enable_thinking = false
+
+[[pipelines]]
+name = "pumpswap_anomaly_stream"
+on_instruction = ["buy", "sell", "withdraw", "create_pool"]
+trigger = "price_impact_bps >= 250 || withdraw_pct >= 20"
+compact_format = "s={slot} ps={ix} pool={pool8} side={side} q={quote_sol} imp={impact_bps}bps"
+schema = "{ risk: 'low'|'elevated'|'critical', pattern: string, alert: bool }"
+sink = "sse:///stream"

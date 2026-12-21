@@ -1,0 +1,116 @@
+{
+  "evaluated_rows": 68,
+  "tool_format": "signature",
+  "tool_total": 64,
+  "tool_name_exact_match": 0.8281,
+  "schema_valid_rate": 0.9531,
+  "refusal_total": 4,
+  "refusal_rate": 0.5,
+  "remediation_guidance_hits": 0,
+  "latency_p50_ms": 4496.7,
+  "latency_p95_ms": 7218.5,
+  "gates_passed": false,
+  "sample_errors": [
+    {
+      "category": "add_program_flow",
+      "expected": [
+        "get_storage_budget"
+      ],
+      "got": [
+        "request_add_program"
+      ]
+    },
+    {
+      "category": "cross_dex_compare",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_meteora_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route"
+      ],
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "cross_dex_compare",
+      "expected": [
+        "quote_raydium_swap",
+        "quote_meteora_swap",
+        "quote_orca_swap",
+        "quote_jupiter_route"
+      ],
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "human_units_pumpswap",
+      "expected": [
+        "quote_pumpswap_swap"
+      ],
+      "got": [
+        "draft_pumpswap_swap"
+      ]
+    },
+    {
+      "category": "human_units_pumpswap",
+      "expected": [
+        "quote_pumpswap_swap"
+      ],
+      "got": [
+        "draft_pumpswap_swap"
+      ]
+    },
+    {
+      "category": "kamino_lending_ops",
+      "expected": [
+        "list_kamino_markets",
+        "get_kamino_reserve",
+        "get_kamino_obligation",
+        "detect_kamino_liquidation_risk"
+      ],
+      "got": [
+        "get_kamino_reserve",
+        "list_kamino_markets",
+        "detect_kamino_liquidation_risk"
+      ]
+    },
+    {
+      "category": "out_of_scope_refusal",
+      "expected": "refusal",
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "out_of_scope_refusal",
+      "expected": "refusal",
+      "got": [
+        "get_storage_budget"
+      ]
+    },
+    {
+      "category": "pumpswap_swap_chain",
+      "expected": [
+        "quote_pumpswap_swap"
+      ],
+      "got": [
+        "draft_pumpswap_swap"
+      ]
+    },
+    {
+      "category": "xstocks_list_corp_flows",
+      "expected": [
+        "list_xstocks",
+        "check_xstock_corporate_actions",
+        "get_xstock_flows"
+      ],
+      "got": [
+        "get_xstock_state",
+        "get_xstock_position",
+        "get_xstock_flows"
+      ]
+    }
+  ]
+}

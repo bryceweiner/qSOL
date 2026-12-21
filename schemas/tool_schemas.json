@@ -1,0 +1,2606 @@
+{
+  "schema_version": "1.7.0",
+  "description": "Single-source-of-truth toolset schemas for QwenSOL v1.7 (65 tools covering 100% of non-admin user-facing features across Core, Dynamic Program Mgmt, Named Wallets, PumpSwap, xStocks, Raydium, Jupiter, Meteora, Orca Whirlpool, and Kamino Lending \u2014 incl. atomic Kamino flash loans).",
+  "programs": {
+    "pumpswap": {
+      "program_id": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+      "bonding_curve_program_id": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+      "verified_buy_discriminator_hex": "66063d1201deebea",
+      "source_note": "Verify current mainnet IDL via `anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA` before compiling Rust encoders."
+    },
+    "xstocks": {
+      "token_program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+      "issuer": "Backed Finance",
+      "known_mints": {
+        "AAPLx": "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp",
+        "TSLAx": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+        "NVDAx": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+        "SPYx": "XsoCS1TfEyfFhfvj8EtZ528L3CaKBDBRqRapnBbDF2W",
+        "CRCLx": "XsueG8BtpquVJX9LVLLEGuViXUungE6WmK5YZ3p3bd1"
+      },
+      "source_note": "Verify Token-2022 extension configs (ScaledUiAmountConfig, Pause/Freeze, TransferHook, MetadataPointer) on mainnet before schema lock."
+    },
+    "raydium": {
+      "amm_v4_program_id": "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+      "cpmm_program_id": "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+      "clmm_program_id": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+      "router_program_id": "routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS",
+      "source_note": "AMM v4 uses SwapBaseInV2/SwapBaseOutV2 (OpenBook removed); CPMM supports Token-2022; CLMM requires tick_array accounts and sqrt_price_limit."
+    },
+    "jupiter": {
+      "aggregator_v6_program_id": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+      "limit_order_program_id": "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu",
+      "dca_program_id": "DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M",
+      "source_note": "Verify current Jupiter Limit Order / Swap API versions and routing endpoints before wiring builder backend."
+    },
+    "meteora": {
+      "dlmm_program_id": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+      "damm_v2_program_id": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+      "damm_v2_pool_authority": "HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC",
+      "legacy_damm_v1_program_id": "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB",
+      "source_note": "DLMM uses discrete bin_arrays; DAMM v2 uses position NFTs (Token-2022) and optional concentrated ranges."
+    },
+    "orca": {
+      "whirlpool_program_id": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+      "idl": "idls/orca_whirlpool.json"
+    },
+    "kamino": {
+      "lending_program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "idl": "idls/kamino_lending.json"
+    }
+  },
+  "tools": [
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_slot_status",
+        "description": "Return the QwenSOL node's latest consensus-verified slot, disk usage vs max_disk_gb budget, active program profiles, strict_offline mode, and dirty-account count.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_storage_budget",
+        "description": "Return NVMe/disk free space, total storage.max_disk_gb, per-program allocated GB, and unallocated headroom before proposing a budget for a new program ID.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_account_info",
+        "description": "Fetch a locally retained Solana account by pubkey, including lamports, owner, data size, slot, and qsolProvenance (locally-replayed, rpc-seeded, external-refreshed, or dirty-skipped).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pubkey": {
+              "type": "string",
+              "description": "Base58 Solana account public key.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "pubkey"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_token_balances",
+        "description": "Return indexed SPL Token and Token-2022 balances for a wallet owner, optionally filtered by mint or ticker. Includes both raw_amount and ui_scaled_amount for Token-2022 ScaledUiAmount mints.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "description": "Base58 wallet owner address.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "mint": {
+              "type": "string",
+              "description": "Optional base58 mint address filter.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "ticker": {
+              "type": "string",
+              "description": "Optional known asset ticker filter (e.g. NVDAx, AAPLx, TSLAx, SPYx, CRCLx, USDC, SOL).",
+              "minLength": 1,
+              "maxLength": 16
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_tx_summary",
+        "description": "Return a retained transaction's slot, success/error status, fee lamports, compute units, logs, and IDL-decoded instructions by base58 signature.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "signature": {
+              "type": "string",
+              "description": "Base58 Solana transaction signature.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{64,90}$"
+            }
+          },
+          "required": [
+            "signature"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "get_recent_events",
+        "description": "List consensus-verified events from the QwenSOL hot ring and SQLite spill store starting at from_slot.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "program": {
+              "type": "string",
+              "enum": [
+                "all",
+                "pumpswap",
+                "xstocks",
+                "raydium",
+                "jupiter",
+                "meteora",
+                "orca",
+                "kamino"
+              ],
+              "description": "Filter events by retained program profile."
+            },
+            "from_slot": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Starting slot (0 for most recent window)."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Maximum number of events to return."
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "decode_instruction",
+        "description": "Decode a retained transaction's instruction bytes against the active program Anchor/Codama IDL.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "program": {
+              "type": "string",
+              "enum": [
+                "pumpswap",
+                "xstocks",
+                "raydium",
+                "jupiter",
+                "meteora",
+                "orca",
+                "kamino"
+              ],
+              "description": "Program profile whose IDL to decode against."
+            },
+            "signature": {
+              "type": "string",
+              "description": "Base58 Solana transaction signature.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{64,90}$"
+            },
+            "ix_index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 64,
+              "description": "Zero-based top-level instruction index."
+            }
+          },
+          "required": [
+            "program",
+            "signature"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "read",
+      "function": {
+        "name": "list_pumpswap_pools",
+        "description": "List retained PumpSwap (pAMMBay6...) AMM pools sorted by liquidity, volume, or recency.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "liquidity_sol",
+                "volume_recent",
+                "newest_slot"
+              ]
+            },
+            "min_liquidity_sol": {
+              "type": "number",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "sort_by",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "read",
+      "function": {
+        "name": "get_pumpswap_pool",
+        "description": "Fetch live locally replayed state for a PumpSwap pool by pool address or base token mint, including base/quote reserves, LP supply, fee bps, spot price, creator vault status, and provenance.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "description": "Base58 PumpSwap pool address.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "base_mint": {
+              "type": "string",
+              "description": "Base58 base token mint address to resolve the pool by.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "read",
+      "function": {
+        "name": "get_pumpswap_swaps",
+        "description": "Query recent decoded PumpSwap buy/sell swaps for a pool, optionally filtered by side or minimum quote amount in SOL.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "all",
+                "buy",
+                "sell"
+              ]
+            },
+            "min_quote_sol": {
+              "type": "number",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "pool",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "read",
+      "function": {
+        "name": "quote_pumpswap_swap",
+        "description": "Compute an exact deterministic constant-product swap quote in C++/Rust using locally replayed PumpSwap pool reserves and fees.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "amount_in": {
+              "type": "string",
+              "description": "Exact integer atomic amount as decimal string (e.g. lamports for buy, base atomic units for sell).",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "pool",
+            "side",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "draft",
+      "function": {
+        "name": "draft_pumpswap_swap",
+        "description": "Build an unsigned PumpSwap buy or sell transaction in Rust (including ComputeBudget, idempotent ATA creation, trailing fee accounts, and optional WSOL unwrap) and return an opaque tx_handle plus preview. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "amount_in": {
+              "type": "string",
+              "description": "Exact atomic integer input amount as decimal string.",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "create_ata_if_missing": {
+              "type": "boolean"
+            },
+            "close_wsol_after": {
+              "type": "boolean"
+            },
+            "compute_unit_limit": {
+              "type": "integer",
+              "minimum": 50000,
+              "maximum": 1400000
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "side",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "draft",
+      "function": {
+        "name": "draft_pumpswap_lp",
+        "description": "Build an unsigned PumpSwap deposit or withdraw liquidity transaction returning an opaque tx_handle and preview. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "deposit",
+                "withdraw"
+              ]
+            },
+            "lp_amount": {
+              "type": "string",
+              "description": "Exact atomic LP token amount as decimal string.",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "action",
+            "lp_amount",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "draft",
+      "function": {
+        "name": "draft_pumpswap_extend_account",
+        "description": "Build an unsigned permissionless extend_account maintenance transaction to resize an older PumpSwap pool or creator vault account layout before deposit/withdraw/fee sweep.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "payer": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "account": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "payer",
+            "account"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "draft",
+      "function": {
+        "name": "draft_collect_coin_creator_fee",
+        "description": "Build an unsigned permissionless collect_coin_creator_fee transaction sweeping accrued creator fees from the PumpSwap creator vault into the creator's token account.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "payer": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "creator": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "quote_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "payer",
+            "creator",
+            "quote_mint"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "read",
+      "function": {
+        "name": "detect_pumpswap_anomalies",
+        "description": "Scan recent verified slots for PumpSwap anomaly signals (large price impact, sandwich patterns, rapid LP pulls, sudden sell concentration).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "window_slots": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 4096
+            }
+          },
+          "required": [
+            "pool",
+            "window_slots"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "read",
+      "function": {
+        "name": "list_xstocks",
+        "description": "List all Backed Finance xStocks Token-2022 mints retained by this QwenSOL node with ticker, mint, supply, current ScaledUiAmount multiplier, and pause/freeze status.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "read",
+      "function": {
+        "name": "get_xstock_state",
+        "description": "Return detailed Token-2022 state for an xStock by ticker or mint, including raw supply, ScaledUiAmountConfig multiplier and pending multiplier, decimals, authorities, transfer fee/hook, and pause state.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            },
+            "mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "read",
+      "function": {
+        "name": "get_xstock_position",
+        "description": "Return a wallet's xStock position showing BOTH raw ledger amount and UI scaled amount (raw * multiplier) plus frozen state and slot provenance.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            }
+          },
+          "required": [
+            "owner",
+            "ticker"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "read",
+      "function": {
+        "name": "get_xstock_flows",
+        "description": "Summarize verified net inflows, outflows, top transfers, and mint/burn events for an xStock over a recent slot window.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            },
+            "window_slots": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 4096
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "ticker",
+            "window_slots"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "read",
+      "function": {
+        "name": "check_xstock_corporate_actions",
+        "description": "Check recent ScaledUiAmount multiplier updates (dividends/splits), mint/freeze/multiplier authority changes, or account freeze/pause events for an xStock.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            },
+            "from_slot": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ticker"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "draft",
+      "function": {
+        "name": "draft_xstock_transfer",
+        "description": "Build an unsigned Token-2022 transfer_checked transaction for an xStock using exact raw atomic amount (accounting for decimals and active ScaledUiAmount multiplier conversion done in Rust) and optional destination ATA creation. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "from_owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "to_owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            },
+            "raw_amount": {
+              "type": "string",
+              "description": "Exact integer Token-2022 raw ledger units (NOT UI-scaled share count).",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "create_dest_ata_if_missing": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "from_owner",
+            "to_owner",
+            "ticker",
+            "raw_amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "read",
+      "function": {
+        "name": "list_raydium_pools",
+        "description": "List retained Raydium pools across AMM v4, CPMM, and CLMM sorted by liquidity, volume, or recency.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "all",
+                "amm_v4",
+                "cpmm",
+                "clmm"
+              ]
+            },
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "liquidity_usd",
+                "volume_recent",
+                "newest_slot"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "pool_type",
+            "sort_by",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "read",
+      "function": {
+        "name": "get_raydium_pool",
+        "description": "Fetch locally replayed Raydium pool state for AMM v4, CPMM, or CLMM, including reserves, fee tier, active tick/sqrt_price (CLMM), Token-2022 flag (CPMM), slot, and provenance.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "amm_v4",
+                "cpmm",
+                "clmm"
+              ]
+            }
+          },
+          "required": [
+            "pool",
+            "pool_type"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "read",
+      "function": {
+        "name": "quote_raydium_swap",
+        "description": "Compute a deterministic swap quote against a locally replayed Raydium AMM v4, CPMM, or CLMM pool (including tick arrays for CLMM).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "amm_v4",
+                "cpmm",
+                "clmm"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "pool",
+            "pool_type",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "draft",
+      "function": {
+        "name": "draft_raydium_swap",
+        "description": "Build an unsigned Raydium swap transaction (AMM v4 SwapBaseInV2, CPMM swap_base_input, CLMM swap, or multi-hop Router) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "amm_v4",
+                "cpmm",
+                "clmm",
+                "router"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "sqrt_price_limit_x64": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "Optional CLMM/router sqrt price bound (0 for none)."
+            },
+            "compute_unit_limit": {
+              "type": "integer",
+              "minimum": 50000,
+              "maximum": 1400000
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "pool_type",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "draft",
+      "function": {
+        "name": "draft_raydium_clmm_lp",
+        "description": "Build an unsigned Raydium CLMM concentrated-liquidity position action (open/increase/decrease/collect_fees) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "open",
+                "increase",
+                "decrease",
+                "collect_fees"
+              ]
+            },
+            "tick_lower": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "tick_upper": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "liquidity_delta": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "read",
+      "function": {
+        "name": "quote_jupiter_route",
+        "description": "Fetch or compute a multi-hop Jupiter V6 route quote across Solana DEX venues, returning expected output, price impact bps, route legs, and whether quote source is local-graph or external Jupiter API.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "output_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "swap_mode": {
+              "type": "string",
+              "enum": [
+                "ExactIn",
+                "ExactOut"
+              ]
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "input_mint",
+            "output_mint",
+            "amount",
+            "swap_mode",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "draft",
+      "function": {
+        "name": "draft_jupiter_swap",
+        "description": "Build an unsigned Jupiter V6 Aggregator route transaction (shared_accounts_route or route) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "output_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "swap_mode": {
+              "type": "string",
+              "enum": [
+                "ExactIn",
+                "ExactOut"
+              ]
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "use_shared_accounts": {
+              "type": "boolean"
+            },
+            "priority_fee_microlamports": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            }
+          },
+          "required": [
+            "wallet",
+            "input_mint",
+            "output_mint",
+            "amount",
+            "swap_mode",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "read",
+      "function": {
+        "name": "get_jupiter_open_orders",
+        "description": "List retained Jupiter Limit Order and DCA positions for a wallet owner.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "all",
+                "limit",
+                "dca"
+              ]
+            }
+          },
+          "required": [
+            "owner",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "draft",
+      "function": {
+        "name": "draft_jupiter_limit_order",
+        "description": "Build an unsigned Jupiter Limit Order create_order or cancel_order transaction returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "create",
+                "cancel"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "output_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "in_amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "out_amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "order_pubkey": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "expired_at_unix": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "draft",
+      "function": {
+        "name": "draft_jupiter_dca",
+        "description": "Build an unsigned Jupiter DCA open_account/deposit or close_account transaction returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "open",
+                "close"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "output_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "total_in_amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "in_amount_per_cycle": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "cycle_seconds_apart": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "dca_pubkey": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "read",
+      "function": {
+        "name": "list_meteora_pools",
+        "description": "List retained Meteora pools across DLMM (lb_clmm) and DAMM v2 (cp_amm) sorted by liquidity, volume, or active fee.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "all",
+                "dlmm",
+                "damm_v2"
+              ]
+            },
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "liquidity_usd",
+                "volume_recent",
+                "dynamic_fee_bps"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "pool_type",
+            "sort_by",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "read",
+      "function": {
+        "name": "get_meteora_pool",
+        "description": "Fetch locally replayed Meteora DLMM (active_id, bin_step, dynamic fee, bin arrays) or DAMM v2 (reserves, dynamic/anti-sniper fee, range bounds, Token-2022 position NFTs) state.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "dlmm",
+                "damm_v2"
+              ]
+            }
+          },
+          "required": [
+            "pool",
+            "pool_type"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "read",
+      "function": {
+        "name": "quote_meteora_swap",
+        "description": "Compute a deterministic swap quote on a locally replayed Meteora DLMM (across active bin arrays) or DAMM v2 pool, including dynamic fee bps.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "dlmm",
+                "damm_v2"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "pool",
+            "pool_type",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "draft",
+      "function": {
+        "name": "draft_meteora_swap",
+        "description": "Build an unsigned Meteora DLMM swap (including required bin_arrays remaining accounts) or DAMM v2 swap transaction returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "dlmm",
+                "damm_v2"
+              ]
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "exact_out": {
+              "type": "boolean"
+            },
+            "compute_unit_limit": {
+              "type": "integer",
+              "minimum": 50000,
+              "maximum": 1400000
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "pool_type",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "draft",
+      "function": {
+        "name": "draft_meteora_add_liquidity",
+        "description": "Build an unsigned Meteora DLMM bin-range add_liquidity or DAMM v2 add_liquidity (position NFT) transaction returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "dlmm",
+                "damm_v2"
+              ]
+            },
+            "amount_x": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "amount_y": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "min_bin_id": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "max_bin_id": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "strategy": {
+              "type": "string",
+              "enum": [
+                "spot",
+                "curve",
+                "bid_ask",
+                "full_range"
+              ]
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "pool_type",
+            "amount_x",
+            "amount_y",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "list_orca_whirlpools",
+        "description": "List retained Orca Whirlpool CLMM pools sorted by liquidity, volume, or fee tier.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "liquidity_usd",
+                "volume_recent",
+                "fee_rate_bps"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "sort_by",
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "get_orca_whirlpool",
+        "description": "Fetch locally replayed Orca Whirlpool state (tick_current, sqrt_price, fee_rate_bps, tick_spacing, liquidity, provenance).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "whirlpool"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "read",
+      "function": {
+        "name": "quote_orca_swap",
+        "description": "Compute a deterministic swap quote on a locally replayed Orca Whirlpool across tick arrays.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "whirlpool",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "draft",
+      "function": {
+        "name": "draft_orca_swap",
+        "description": "Build an unsigned Orca Whirlpool swap transaction (swap/swap_v2 with Token-2022 & tick arrays) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount_in": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            },
+            "sqrt_price_limit": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "compute_unit_limit": {
+              "type": "integer",
+              "minimum": 50000,
+              "maximum": 1400000
+            }
+          },
+          "required": [
+            "wallet",
+            "whirlpool",
+            "input_mint",
+            "amount_in",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "draft",
+      "function": {
+        "name": "draft_orca_lp",
+        "description": "Build an unsigned Orca Whirlpool concentrated-LP action (open/increase/decrease/collect_fees_and_rewards) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "open",
+                "increase",
+                "decrease",
+                "collect_fees_and_rewards"
+              ]
+            },
+            "tick_lower": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "tick_upper": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "liquidity_delta": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "whirlpool",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "list_kamino_markets",
+        "description": "List retained Kamino Lending (KLend) markets with TVL, reserve count, and utilization summary.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "get_kamino_reserve",
+        "description": "Fetch locally replayed Kamino Lending reserve state (supply/borrow APY, utilization, LTV, liquidation threshold, oracle price status, provenance).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "reserve"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "get_kamino_obligation",
+        "description": "Return a wallet's Kamino Lending obligation state including deposits, borrows, current LTV, borrow limit, health factor, and provenance.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "read",
+      "function": {
+        "name": "detect_kamino_liquidation_risk",
+        "description": "Evaluate liquidation risk for a Kamino obligation or market across recent verified slots (health factor drop, LTV proximity, oracle staleness).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "draft",
+      "function": {
+        "name": "draft_kamino_action",
+        "description": "Build an unsigned Kamino Lending transaction (deposit, borrow, repay, or withdraw with required refresh_reserve/refresh_obligation prefix) returning an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "deposit",
+                "borrow",
+                "repay",
+                "withdraw"
+              ]
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "refresh_oracles": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "wallet",
+            "market",
+            "reserve",
+            "action",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "execution",
+      "risk": "simulate",
+      "function": {
+        "name": "simulate_tx_plan",
+        "description": "Dry-run an unsigned transaction handle locally via qsol_svm against retained replayed state. Returns sim_ok, error_code, logs, compute_units, and post_state_diff.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "tx_handle": {
+              "type": "string",
+              "pattern": "^txh_[a-f0-9]{12,32}$"
+            }
+          },
+          "required": [
+            "tx_handle"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "execution",
+      "risk": "policy_gated_action",
+      "function": {
+        "name": "request_sign_and_send",
+        "description": "Submit a simulated unsigned transaction handle to the external policy-gated signer daemon. Requires prior passing simulate_tx_plan and user intent confirmation; qsol holds zero signing keys.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "tx_handle": {
+              "type": "string",
+              "pattern": "^txh_[a-f0-9]{12,32}$"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 240
+            },
+            "user_confirmed": {
+              "type": "boolean",
+              "description": "Must be true only after explicit confirmation or configured autonomous policy allowance."
+            }
+          },
+          "required": [
+            "tx_handle",
+            "summary",
+            "user_confirmed"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "execution",
+      "risk": "policy_gated_action",
+      "function": {
+        "name": "request_add_program",
+        "description": "Add a Solana program ID to qsol.toml for live retention and hot-reload (read/index/decode only; does NOT alter signer_policy.allow_programs). Requires explicit user_confirmed=true and user-chosen max_disk_gb within free disk headroom.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "program_id": {
+              "type": "string",
+              "description": "Base58 executable Solana program ID to retain.",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "alias": {
+              "type": "string",
+              "description": "Short lowercase identifier for the program in qsol.toml.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
+            },
+            "max_disk_gb": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 2000,
+              "description": "User-approved disk retention cap in GB for this program."
+            },
+            "fetch_idl": {
+              "type": "boolean",
+              "description": "Attempt to fetch the on-chain Anchor IDL automatically."
+            },
+            "user_confirmed": {
+              "type": "boolean",
+              "description": "Must be true only after the user explicitly confirmed adding this program and its max_disk_gb budget."
+            }
+          },
+          "required": [
+            "program_id",
+            "alias",
+            "max_disk_gb",
+            "user_confirmed"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "read",
+      "function": {
+        "name": "list_named_wallets",
+        "description": "List human-named wallets in the local address book (alias and public key only; never returns private keys or seed phrases).",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "policy_gated_action",
+      "function": {
+        "name": "rename_named_wallet",
+        "description": "Rename an existing wallet alias in the local address book without moving funds or touching keys.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "old_alias": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,31}$"
+            },
+            "new_alias": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,31}$"
+            }
+          },
+          "required": [
+            "old_alias",
+            "new_alias"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "execution",
+      "risk": "policy_gated_action",
+      "function": {
+        "name": "create_named_wallet",
+        "description": "Ask the external signer/keystore daemon to generate a new Solana keypair and bind a human alias to its public key. Private keys never enter qsol or the LLM.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "alias": {
+              "type": "string",
+              "description": "Human-friendly wallet name (e.g. 'savings', 'pump and dump').",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,31}$"
+            },
+            "user_confirmed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "alias",
+            "user_confirmed"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "execution",
+      "risk": "draft",
+      "function": {
+        "name": "draft_wallet_transfer",
+        "description": "Build an unsigned SOL (SystemProgram) or SPL/Token-2022 transfer_checked transaction between named wallet aliases or base58 pubkeys. Returns an opaque tx_handle. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "from_wallet": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 44
+            },
+            "to_wallet": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 44
+            },
+            "asset": {
+              "type": "string",
+              "description": "SOL, USDC, xStock ticker, or base58 mint pubkey.",
+              "minLength": 2,
+              "maxLength": 44
+            },
+            "amount": {
+              "type": "string",
+              "description": "Exact atomic integer amount (lamports or raw token units).",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "create_dest_ata_if_missing": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "from_wallet",
+            "to_wallet",
+            "asset",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "pumpswap",
+      "risk": "draft",
+      "function": {
+        "name": "draft_pumpswap_pool_and_rewards",
+        "description": "Build unsigned PumpSwap pool creation, buy_exact_quote_in, cashback, token incentives, or user volume accumulator instructions. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "create_pool",
+                "buy_exact_quote_in",
+                "claim_cashback",
+                "claim_token_incentives",
+                "init_volume_accumulator",
+                "close_volume_accumulator"
+              ]
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "base_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "quote_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "xstocks",
+      "risk": "draft",
+      "function": {
+        "name": "draft_xstock_token_op",
+        "description": "Build unsigned Token-2022 xStock user ops (approve delegate, revoke, burn raw units, or close empty ATA). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "ticker": {
+              "type": "string",
+              "enum": [
+                "AAPLx",
+                "TSLAx",
+                "NVDAx",
+                "SPYx",
+                "CRCLx"
+              ]
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "revoke",
+                "burn",
+                "close_empty_ata"
+              ]
+            },
+            "delegate": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "raw_amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          "required": [
+            "owner",
+            "ticker",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "draft",
+      "function": {
+        "name": "draft_raydium_pool_and_lp",
+        "description": "Build unsigned Raydium CPMM (create_pool/deposit/withdraw/collect_creator_fee) or CLMM (create_pool/close_position) transactions. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "cpmm_create_pool",
+                "cpmm_deposit",
+                "cpmm_withdraw",
+                "cpmm_collect_creator_fee",
+                "clmm_create_pool",
+                "clmm_close_position"
+              ]
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "mint_a": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "mint_b": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "raydium",
+      "risk": "draft",
+      "function": {
+        "name": "draft_raydium_clmm_limit_order",
+        "description": "Build unsigned Raydium CLMM on-chain limit order actions (open, increase, decrease, close, settle). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "open",
+                "increase",
+                "decrease",
+                "close",
+                "settle"
+              ]
+            },
+            "tick": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "jupiter",
+      "risk": "draft",
+      "function": {
+        "name": "draft_jupiter_account_op",
+        "description": "Build unsigned Jupiter maintenance ops (close_wsol, close_token, claim, limit_cancel_expired, dca_deposit, dca_withdraw). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "close_wsol",
+                "close_token",
+                "claim",
+                "limit_cancel_expired",
+                "dca_deposit",
+                "dca_withdraw"
+              ]
+            },
+            "target_account": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "draft",
+      "function": {
+        "name": "draft_meteora_position_op",
+        "description": "Build unsigned Meteora DLMM/DAMM v2 position & pool ops (claim_fee, claim_reward, rebalance, remove_liquidity, remove_all_liquidity, close_position, lock_position, split_position, create_pool). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool_type": {
+              "type": "string",
+              "enum": [
+                "dlmm",
+                "damm_v2"
+              ]
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "claim_fee",
+                "claim_reward",
+                "rebalance",
+                "remove_liquidity",
+                "remove_all_liquidity",
+                "close_position",
+                "lock_position",
+                "split_position",
+                "create_pool"
+              ]
+            },
+            "position": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "pool_type",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "meteora",
+      "risk": "draft",
+      "function": {
+        "name": "draft_meteora_limit_order",
+        "description": "Build unsigned Meteora DLMM on-chain limit order ops (place, cancel, close_if_empty). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "pool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "place",
+                "cancel",
+                "close_if_empty"
+              ]
+            },
+            "bin_id": {
+              "type": "integer",
+              "minimum": -443636,
+              "maximum": 443636
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          "required": [
+            "wallet",
+            "pool",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "orca",
+      "risk": "draft",
+      "function": {
+        "name": "draft_orca_advanced",
+        "description": "Build unsigned Orca Whirlpool advanced ops (two_hop_swap, reposition_liquidity, lock_position, close_position, create_pool). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "two_hop_swap",
+                "reposition_liquidity",
+                "lock_position",
+                "close_position",
+                "create_pool"
+              ]
+            },
+            "whirlpool": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "whirlpool_2": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "input_mint": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "slippage_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2500
+            }
+          },
+          "required": [
+            "wallet",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "draft",
+      "function": {
+        "name": "draft_kamino_flash_loan",
+        "description": "Build an unsigned atomic Kamino Lending flash loan (flashBorrowReserveLiquidity -> inner drafted tx_handles -> flashRepayReserveLiquidity). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "borrow_amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "inner_tx_handles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^txh_[a-f0-9]{12,32}$"
+              }
+            }
+          },
+          "required": [
+            "wallet",
+            "market",
+            "reserve",
+            "borrow_amount",
+            "inner_tx_handles"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "kamino",
+      "risk": "draft",
+      "function": {
+        "name": "draft_kamino_advanced",
+        "description": "Build unsigned Kamino Lending advanced user ops (repay_and_withdraw, liquidate, request_elevation_group, set_obligation_order, set_borrow_order, enqueue_withdraw, withdraw_queued, cancel_withdraw_ticket, withdraw_referrer_fees). Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "wallet": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "market": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "repay_and_withdraw",
+                "liquidate",
+                "request_elevation_group",
+                "set_obligation_order",
+                "set_borrow_order",
+                "enqueue_withdraw",
+                "withdraw_queued",
+                "cancel_withdraw_ticket",
+                "withdraw_referrer_fees"
+              ]
+            },
+            "reserve": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "target_obligation": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "elevation_group": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            }
+          },
+          "required": [
+            "wallet",
+            "market",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "profile": "core",
+      "risk": "draft",
+      "function": {
+        "name": "close_empty_token_accounts",
+        "description": "Build an unsigned batch transaction closing zero-balance SPL/Token-2022 ATAs for a wallet to reclaim rent lamports. Never signs.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string",
+              "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
+            },
+            "include_token_2022": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "owner"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
