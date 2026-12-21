@@ -1,4 +1,4 @@
-# QwenSOL Agentic LoRA — Integration Checklist (Post-Deployment)
+# qSOL Agentic LoRA — Integration Checklist (Post-Deployment)
 
 > Branch: `feat/agentic-lora` (isolated worktree `/Users/bryce/Documents/GitHub/QwenSOL-lora`). Zero files overlapped with unborn `main` so merge is conflict-free.
 

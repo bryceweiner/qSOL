@@ -1,8 +1,8 @@
-# QwenSOL
+# qSOL
 
-A lightweight **C++20 + Rust (Agave `4.5.1`)** Solana developer node with an embedded **`Gemma-4-E4B`** (`llama.cpp`, QwenSOL `v1.8` 65-tool fine-tune) engine and a self-hostable stateless proof-carrying relay (**`qsol-relay`**).
+A lightweight **C++20 + Rust (Agave `4.5.1`)** Solana developer node with an embedded **`Gemma-4-E4B`** (`llama.cpp`, qSOL `v1.8` 65-tool fine-tune) engine and a self-hostable stateless proof-carrying relay (**`qsol-relay`**).
 
-QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you configure, bounded by a hard `max_disk_gb` cap in SQLite WAL, while verifying consensus proofs before state hits disk or the LLM.
+qSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you configure, bounded by a hard `max_disk_gb` cap in SQLite WAL, while verifying consensus proofs before state hits disk or the LLM.
 
 ## Highlights
 
@@ -31,7 +31,7 @@ QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you config
 - C++20 compiler (Clang 16+ or GCC 13+), CMake 3.24+, Ninja
 - Rust toolchain `1.99.1` (pinned via `rust-toolchain.toml`)
 - OpenSSL and SQLite3 development headers
-- Optional: **`Gemma-4-E4B-QwenSOL-v1.8`** GGUF weights from [`bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF) placed under `./models/` (default `gemma-4-E4B-qsol-v18-Q6_K.gguf`) to enable `qsol-llm` and the live LLM test
+- Optional: **`Gemma-4-E4B-qSOL-v1.8`** GGUF weights from [`bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF) placed under `./models/` (default `gemma-4-E4B-qsol-v18-Q6_K.gguf`) to enable `qsol-llm` and the live LLM test
 
 ## Quickstart
 
@@ -79,7 +79,7 @@ QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you config
      --shred-version 50093
 
    # Download default Q6_K (5.7 GB) — or Q8_0 (7.4 GB) / BF16 (14 GB)
-   hf download bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF \
+   hf download bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF \
      gemma-4-E4B-qsol-v18-Q6_K.gguf --local-dir ./models
 
    # Default: loads Q6_K (./models/gemma-4-E4B-qsol-v18-Q6_K.gguf)
@@ -120,7 +120,7 @@ Both `deploy/qsol.service` and `deploy/qsol-relay.service` run as an unprivilege
 
 ## Gemma-4-E4B `v1.8` Model Releases (`81`-Case OOD Adversarial Harness)
 
-Weights hosted on Hugging Face: **[`bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF)** (Apache 2.0, merged from `google/gemma-4-E4B-it`).
+Weights hosted on Hugging Face: **[`bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF)** (Apache 2.0, merged from `google/gemma-4-E4B-it`).
 
 | Flag | File | Size | Total | `P0` (36) | `P1` (37) | `P2` (8) | `p50` (M4 Max Metal) |
 |---|---|---:|---:|---:|---:|---:|---:|

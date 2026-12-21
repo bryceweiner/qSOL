@@ -1,6 +1,6 @@
-# Contributing to QwenSOL
+# Contributing to qSOL
 
-Thanks for contributing to QwenSOL!
+Thanks for contributing to qSOL!
 
 ## Local Development Setup
 

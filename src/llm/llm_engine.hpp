@@ -31,7 +31,7 @@ struct LlmResult {
     std::string error;
 };
 
-// Native llama.cpp engine wrapping Gemma-4-E4B-it (QwenSOL v1.8, 42 layers w/ sliding+global attention).
+// Native llama.cpp engine wrapping Gemma-4-E4B-it (qSOL v1.8, 42 layers w/ sliding+global attention).
 // - Hard verification gate: refuses any event with verified_consensus == false so spam
 //   never pollutes rolling KV state or burns GPU cycles.
 // - Explicit C++ sequence/state ownership (never relies on llama-server slot reuse).

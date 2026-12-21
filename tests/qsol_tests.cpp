@@ -1552,6 +1552,6 @@ int main() {
     test_account_coherency_and_tombstoning();
     test_security_and_audit_regressions();
     test_gemma4_quant_and_agent_safety();
-    std::cout << "ALL " << g_passed << " QwenSOL test suites PASSED\n";
+    std::cout << "ALL " << g_passed << " qSOL test suites PASSED\n";
     return 0;
 }

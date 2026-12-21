@@ -12,7 +12,6 @@ tags:
   - tool-calling
   - lora
   - gguf
-  - qwensol
   - qsol
   - defi
   - pumpswap
@@ -24,9 +23,9 @@ tags:
   - kamino
 ---
 
-# Gemma-4-E4B-QwenSOL-v1.8 (GGUF: Q6_K, Q8_0, BF16)
+# Gemma-4-E4B-qSOL-v1.8 (GGUF: Q6_K, Q8_0, BF16)
 
-A single unified tool-calling agent fine-tune of **`google/gemma-4-E4B-it`** (4.5B effective / 8B total with Per-Layer Embeddings, Apache 2.0) built for **[QwenSOL (`qsol`)](https://github.com/bryceweiner/QwenSOL)** — a lightweight C++20 + Rust (Agave `4.5.1`) consensus-verified Solana developer node.
+A single unified tool-calling agent fine-tune of **`google/gemma-4-E4B-it`** (4.5B effective / 8B total with Per-Layer Embeddings, Apache 2.0) built for **[qSOL (`qsol`)](https://github.com/bryceweiner/qSOL)** — a lightweight C++20 + Rust (Agave `4.5.1`) consensus-verified Solana developer node.
 
 This release publishes **three GGUF precisions** merged cleanly from the LoRA adapter (`bryceweiner/gemma4-e4b-qsol-v18-lora`, `r=16, alpha=32`, 258 text-only linear layers, vision/audio/PLE towers preserved verbatim):
 
@@ -63,25 +62,25 @@ This release publishes **three GGUF precisions** merged cleanly from the LoRA ad
 
 ---
 
-## Usage with `qsol` (QwenSOL)
+## Usage with `qsol`
 
 ### 1. Download model weights
 ```bash
 # Default Q6_K (5.7 GB — recommended)
-hf download bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF \
+hf download bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF \
   gemma-4-E4B-qsol-v18-Q6_K.gguf --local-dir ./models
 
 # Optional Q8_0 (7.4 GB) or BF16 (14 GB)
-hf download bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF \
+hf download bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF \
   gemma-4-E4B-qsol-v18-Q8_0.gguf --local-dir ./models
-hf download bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF \
+hf download bryceweiner/gemma-4-E4B-qSOL-v1.8-GGUF \
   gemma-4-E4B-qsol-v18-bf16.gguf --local-dir ./models
 ```
 
 ### 2. Build & run `qsol`
 ```bash
-git clone https://github.com/bryceweiner/QwenSOL.git
-cd QwenSOL
+git clone https://github.com/bryceweiner/qSOL.git
+cd qSOL
 bash scripts/bootstrap.sh
 cmake --preset macos-metal && cmake --build --preset macos-metal -j 8   # or linux-vulkan / linux-rocm-gfx1151 / cpu-only
 
@@ -141,4 +140,4 @@ c071dc523254d641d2f1bc6b14d947a0fe36eba85feaf3e8d41a1a374ccd532c  gemma-4-E4B-qs
 ```
 
 ## License
-Apache License 2.0 (matching `google/gemma-4-E4B-it` and `QwenSOL`).
+Apache License 2.0 (matching `google/gemma-4-E4B-it` and `qSOL`).

@@ -1,5 +1,5 @@
 [Unit]
-Description=QwenSOL Developer Light Node
+Description=qSOL Developer Light Node
 After=network-online.target time-sync.target qsol-relay.service
 Wants=network-online.target qsol-relay.service
 RequiresMountsFor=/var/lib/qsol

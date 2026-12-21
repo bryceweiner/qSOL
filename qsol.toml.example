@@ -1,4 +1,4 @@
-# QwenSOL configuration example
+# qSOL configuration example
 # Copy to qsol.toml (or /etc/qsol/qsol.toml) and adjust paths, ports, and watched programs.
 
 [network]

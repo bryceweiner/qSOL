@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.99.1"
 license = "Apache-2.0"
-description = "Thin C ABI wrapping Agave 4.5.1 SVM, shred decoding, and IDL parsing for QwenSOL"
+description = "Thin C ABI wrapping Agave 4.5.1 SVM, shred decoding, and IDL parsing for qSOL"
 
 [lib]
 name = "qsol_svm"

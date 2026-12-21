@@ -1,5 +1,5 @@
-# Draft QwenSOL Program Profile: Raydium + Jupiter + Meteora (Native Solana DeFi)
-# Copy into QwenSOL repo profiles/solana_defi.toml for multi-protocol DeFi indexing.
+# Draft qSOL Program Profile: Raydium + Jupiter + Meteora (Native Solana DeFi)
+# Copy into qSOL repo profiles/solana_defi.toml for multi-protocol DeFi indexing.
 # NOTE: Verify current mainnet IDLs / Jupiter API versions before compiling Rust builders.
 
 [profile]

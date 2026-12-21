@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fetches pinned third-party C/C++ dependencies for QwenSOL and applies local patches.
+# Fetches pinned third-party C/C++ dependencies for qSOL and applies local patches.
 # Keeps third_party/blst and third_party/llama.cpp out of git tracking so worktrees stay clean.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

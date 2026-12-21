@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Generic Linux systemd installer for QwenSOL (qsol + qsol-relay).
+# Generic Linux systemd installer for qSOL (qsol + qsol-relay).
 #
 # USAGE (run from repository root on Linux):
 #   bash scripts/install-linux.sh [--preset linux-vulkan|linux-rocm-gfx1151|linux-cuda|cpu-only]
