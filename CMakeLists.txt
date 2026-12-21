@@ -4,7 +4,7 @@ project(QwenSOL LANGUAGES C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(QSOL_ENABLE_LLM "Build with native llama.cpp Qwen3.5-0.8B engine" ON)
+option(QSOL_ENABLE_LLM "Build with native llama.cpp Gemma-4-E4B engine" ON)
 option(QSOL_ENABLE_YELLOWSTONE "Enable optional Phase 3b Yellowstone gRPC adapter" OFF)
 option(QSOL_BUILD_TESTS "Build CTest unit and integration suite" ON)
 set(QSOL_LLM_BACKEND "auto" CACHE STRING "LLM backend: auto|metal|vulkan|rocm|cuda|cpu")
@@ -70,6 +70,7 @@ add_library(qsol_core STATIC
     src/relay/turbine_ingest.cpp
     src/relay/gossip_client.cpp
     src/api/api_server.cpp
+    src/llm/agent_safety.cpp
     src/llm/llm_engine.cpp
     src/diff/diff.cpp
 )
@@ -135,9 +136,9 @@ if(QSOL_BUILD_TESTS)
     if(QSOL_ENABLE_LLM)
         add_executable(qsol_llm_metal_test tests/qsol_llm_metal_test.cpp)
         target_link_libraries(qsol_llm_metal_test PRIVATE qsol_core)
-        if(EXISTS "${CMAKE_SOURCE_DIR}/models/Qwen3.5-0.8B-IQ4_XS.gguf")
+        if(EXISTS "${CMAKE_SOURCE_DIR}/models/gemma-4-E4B-qsol-v18-Q6_K.gguf")
             add_test(NAME qsol_llm_live_test
-                     COMMAND qsol_llm_metal_test "${CMAKE_SOURCE_DIR}/models/Qwen3.5-0.8B-IQ4_XS.gguf")
+                     COMMAND qsol_llm_metal_test "${CMAKE_SOURCE_DIR}/models/gemma-4-E4B-qsol-v18-Q6_K.gguf")
         endif()
     endif()
 endif()

@@ -19,9 +19,9 @@ struct LlmConfig {
     std::string backend = "auto"; // "auto" | "metal" | "vulkan" | "rocm" | "cuda" | "cpu"
     bool hip_cpu_layer0_fallback = false;
     std::string model_path;
-    uint32_t max_window_tokens = 4096; // bounds 6 full-attention layers
-    bool persist_delta_state = true;
-    std::string state_path = "./qsol-data/deltanet.state";
+    uint32_t max_window_tokens = 16384; // accommodates 65-tool Gemma-4 prompts + multi-turn history
+    bool persist_delta_state = false;
+    std::string state_path = "./qsol-data/llm.state";
 };
 
 struct LlmResult {
@@ -31,11 +31,10 @@ struct LlmResult {
     std::string error;
 };
 
-// Native llama.cpp engine wrapping Qwen3.5-0.8B (18 Gated DeltaNet + 6 Gated Attention).
+// Native llama.cpp engine wrapping Gemma-4-E4B-it (QwenSOL v1.8, 42 layers w/ sliding+global attention).
 // - Hard verification gate: refuses any event with verified_consensus == false so spam
-//   never decays the Gated DeltaNet recurrent state or burns GPU cycles.
-// - Explicit C++ sequence/state ownership (never relies on llama-server slot reuse,
-//   mitigating ROCm/HIP gfx1151 issue #29092).
+//   never pollutes rolling KV state or burns GPU cycles.
+// - Explicit C++ sequence/state ownership (never relies on llama-server slot reuse).
 class LlmEngine {
 public:
     LlmEngine() = default;
@@ -55,12 +54,12 @@ public:
     bool ingest_verified_event(const VerifiedEvent& ev, std::string* err_out = nullptr);
 
     // Free-form completion with isolated request context cleanup (prevents state bleed).
-    LlmResult complete(const std::string& prompt, uint32_t max_tokens = 256);
+    LlmResult complete(const std::string& prompt, uint32_t max_tokens = 1024);
 
     // Grammar-constrained (GBNF) extraction returning guaranteed schema-valid output.
     LlmResult extract_structured(const std::string& prompt,
                                  const std::string& gbnf_grammar,
-                                 uint32_t max_tokens = 256);
+                                 uint32_t max_tokens = 1024);
 
     // Snapshot/restore the 18-layer Gated DeltaNet recurrent state (+ context) bytes.
     std::vector<uint8_t> snapshot_state() const;

@@ -1,4 +1,5 @@
 #include "api/api_server.hpp"
+#include "llm/agent_safety.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -1306,9 +1307,16 @@ void ApiServer::handle_http_conn(int fd, int mode) {
                 continue;
             }
             auto j = json::parse(req.body, nullptr, false);
+            if (!j.is_object()) {
+                if (!write_http_response(fd, 400, "application/json", R"({"error":"invalid json"})", {}, ka) || !ka) break;
+                continue;
+            }
             std::string prompt = j.value("prompt", "");
             std::string grammar = j.value("grammar", "");
-            auto res = llm_->extract_structured(prompt, grammar, 256);
+            int64_t raw_mt = (j.contains("max_tokens") && j["max_tokens"].is_number_integer())
+                                 ? j["max_tokens"].get<int64_t>() : 1024;
+            uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(raw_mt, 1, 4096));
+            auto res = llm_->extract_structured(prompt, grammar, max_tok);
             std::string out = json{{"ok", res.ok}, {"output", res.text}, {"tokens", res.tokens_generated}, {"error", res.error}}.dump();
             record_meter(dec.subject_id, "http", req.path, out.size(), 0, res.tokens_generated, "llm");
             if (!write_http_response(fd, res.ok ? 200 : 500, "application/json", out, {}, ka) || !ka) break;
@@ -1321,13 +1329,24 @@ void ApiServer::handle_http_conn(int fd, int mode) {
                 continue;
             }
             auto j = json::parse(req.body, nullptr, false);
+            if (!j.is_object()) {
+                if (!write_http_response(fd, 400, "application/json", R"({"error":"invalid json"})", {}, ka) || !ka) break;
+                continue;
+            }
             std::string prompt;
             if (j.contains("messages") && j["messages"].is_array()) {
                 for (const auto& m : j["messages"]) {
-                    prompt += m.value("role", "user") + ": " + m.value("content", "") + "\n";
+                    if (!m.is_object()) continue;
+                    std::string role = m.value("role", "user");
+                    std::string content = m.value("content", "");
+                    if (role == "tool") content = agent::strip_untrusted_control_tokens(content);
+                    prompt += role + ": " + content + "\n";
                 }
             }
-            auto res = llm_->complete(prompt, j.value("max_tokens", 256));
+            int64_t raw_mt = (j.contains("max_tokens") && j["max_tokens"].is_number_integer())
+                                 ? j["max_tokens"].get<int64_t>() : 1024;
+            uint32_t max_tok = static_cast<uint32_t>(std::clamp<int64_t>(raw_mt, 1, 4096));
+            auto res = llm_->complete(prompt, max_tok);
             std::string out = json{
                 {"id", "qsol-chat"},
                 {"object", "chat.completion"},

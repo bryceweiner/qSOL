@@ -1,5 +1,7 @@
 #include "llm/llm_engine.hpp"
+#include "llm/agent_safety.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -62,10 +64,9 @@ bool LlmEngine::load(const LlmConfig& cfg, std::string* err_out) {
     if (active_backend_ == "cpu") {
         mparams.n_gpu_layers = 0;
     } else if (cfg.hip_cpu_layer0_fallback && active_backend_ == "rocm") {
-        // Emergency mitigation for upstream llama.cpp #29092 on ROCm gfx1151:
-        // force non-fused path by keeping initial layer off GPU.
-        mparams.n_gpu_layers = 23;
-        log::warn("llm", "ROCm hip_cpu_layer0_fallback enabled (n_gpu_layers=23)");
+        // Emergency mitigation for ROCm HIP edge cases: keep initial layer off GPU (41/42 on GPU).
+        mparams.n_gpu_layers = 41;
+        log::warn("llm", "ROCm hip_cpu_layer0_fallback enabled (n_gpu_layers=41)");
     } else {
         mparams.n_gpu_layers = 99;
     }
@@ -78,8 +79,8 @@ bool LlmEngine::load(const LlmConfig& cfg, std::string* err_out) {
     vocab_ = llama_model_get_vocab(model_);
 
     llama_context_params cparams = llama_context_default_params();
-    // Hard cap on context window bounds the 6 full-attention GQA layers (~24-48 MiB).
-    cparams.n_ctx = cfg.max_window_tokens > 0 ? cfg.max_window_tokens : 4096;
+    // Default 16384 fits Gemma-4-E4B 65-tool prompts (~8.5K tokens) + multi-turn history + 1K+ outputs.
+    cparams.n_ctx = cfg.max_window_tokens > 0 ? cfg.max_window_tokens : 16384;
     cparams.n_batch = 512;
     cparams.n_seq_max = 1; // Single explicit sequence — no shared llama-server slot reuse.
 
@@ -98,12 +99,13 @@ bool LlmEngine::load(const LlmConfig& cfg, std::string* err_out) {
             test.close();
             size_t n_tokens = 0;
             if (llama_state_seq_load_file(ctx_, cfg.state_path.c_str(), 0, nullptr, 0, &n_tokens) > 0) {
-                log::info("llm", "Restored Gated DeltaNet state from " + cfg.state_path);
+                log::info("llm", "Restored LLM KV state from " + cfg.state_path);
             }
         }
     }
 
-    log::info("llm", "Loaded Qwen3.5 model on backend=" + active_backend_ +
+    log::info("llm", "Loaded LLM model=" + cfg.model_path +
+                     " backend=" + active_backend_ +
                      " n_ctx=" + std::to_string(cparams.n_ctx));
     return true;
 #endif
@@ -165,7 +167,7 @@ bool LlmEngine::ingest_verified_event(const VerifiedEvent& ev, std::string* err_
         return false;
     }
     std::string line = "[slot=" + std::to_string(ev.slot) + " kind=" + ev.kind + "] " +
-                       ev.summary_json + "\n";
+                       agent::strip_untrusted_control_tokens(ev.summary_json) + "\n";
     auto toks = tokenize(line, false);
     if (toks.empty()) {
         ingested_verified_++;
@@ -243,12 +245,24 @@ LlmResult LlmEngine::generate_internal(
         return {false, {}, 0, "empty prompt tokens"};
     }
 
-    llama_batch batch = llama_batch_get_one(toks.data(), static_cast<int32_t>(toks.size()));
-    if (llama_decode(ctx_, batch) != 0) {
+    const uint32_t n_ctx = cfg_.max_window_tokens > 0 ? cfg_.max_window_tokens : 16384;
+    if (toks.size() + 16 >= n_ctx) {
         if (isolate_sequence && !saved.empty()) {
             llama_state_seq_set_data(ctx_, saved.data(), saved.size(), 0);
         }
-        return {false, {}, 0, "prefill llama_decode failed"};
+        return {false, {}, 0, "prompt exceeds n_ctx"};
+    }
+    // Chunk prefill to stay within cparams.n_batch (512) for 8.5K+ Gemma-4 tool-schema prompts.
+    constexpr size_t kPrefillChunk = 512;
+    for (size_t off = 0; off < toks.size(); off += kPrefillChunk) {
+        size_t chunk_len = std::min(kPrefillChunk, toks.size() - off);
+        llama_batch batch = llama_batch_get_one(toks.data() + off, static_cast<int32_t>(chunk_len));
+        if (llama_decode(ctx_, batch) != 0) {
+            if (isolate_sequence && !saved.empty()) {
+                llama_state_seq_set_data(ctx_, saved.data(), saved.size(), 0);
+            }
+            return {false, {}, 0, "prefill llama_decode failed"};
+        }
     }
 
     llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
@@ -266,6 +280,12 @@ LlmResult LlmEngine::generate_internal(
         int plen = llama_token_to_piece(vocab_, tok, piece, sizeof(piece), 0, true);
         if (plen > 0) out_text.append(piece, static_cast<size_t>(plen));
         ++generated;
+        // Gemma-4 native tool calls end with token <|tool_response> (USER_DEFINED, not EOG in GGUF).
+        static constexpr std::string_view kToolRespStop = "<|tool_response>";
+        if (out_text.size() >= kToolRespStop.size() &&
+            out_text.compare(out_text.size() - kToolRespStop.size(), kToolRespStop.size(), kToolRespStop) == 0) {
+            break;
+        }
         llama_batch next = llama_batch_get_one(&tok, 1);
         if (llama_decode(ctx_, next) != 0) break;
     }

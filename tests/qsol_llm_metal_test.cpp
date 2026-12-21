@@ -20,13 +20,13 @@ namespace fs = std::filesystem;
 } while (0)
 
 int main(int argc, char** argv) {
-    std::string model_path = (argc >= 2) ? argv[1] : "models/Qwen3.5-0.8B-IQ4_XS.gguf";
+    std::string model_path = (argc >= 2) ? argv[1] : "models/gemma-4-E4B-qsol-v18-Q6_K.gguf";
     if (!fs::exists(model_path)) {
         std::cerr << "Model not found: " << model_path << "\n";
         return 2;
     }
 
-    auto state_file = fs::temp_directory_path() / "qsol_metal_deltanet.state";
+    auto state_file = fs::temp_directory_path() / "qsol_metal_llm.state";
     fs::remove(state_file);
 
     qsol::LlmEngine llm;
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
     cfg.enabled = true;
     cfg.backend = "auto"; // Metal on Apple Silicon, Vulkan/ROCm/CUDA/CPU on Linux
     cfg.model_path = model_path;
-    cfg.max_window_tokens = 4096;
+    cfg.max_window_tokens = 16384;
     cfg.persist_delta_state = true;
     cfg.state_path = state_file.string();
 
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
               << " backend=" << llm.backend_name()
               << " load_ms=" << load_ms << "\n";
 
-    // 1. Seed initial DeltaNet state with one verified Solana event.
+    // 1. Seed initial KV state with one verified Solana event.
     qsol::VerifiedEvent good;
     good.slot = 460000100;
     good.kind = "tx";
@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     CHECK(llm.ingest_verified_event(good, &err));
     auto state_before = llm.snapshot_state();
     CHECK(!state_before.empty());
-    std::cout << "[metal-test] DeltaNet+KV state bytes after 1 verified event: "
+    std::cout << "[metal-test] LLM KV state bytes after 1 verified event: "
               << state_before.size() << " (" << (state_before.size() / (1024.0 * 1024.0)) << " MiB)\n";
 
     // 2. Hard consensus gate: unverified spam MUST leave state bit-identical!

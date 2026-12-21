@@ -165,7 +165,19 @@ std::optional<Config> parse_config_toml(const std::string& toml_text, std::strin
                 if (key == "enabled") cfg.llm_enabled = parse_bool(val);
                 else if (key == "backend") cfg.llm_backend = unquote(val);
                 else if (key == "hip_cpu_layer0_fallback") cfg.hip_cpu_layer0_fallback = parse_bool(val);
-                else if (key == "model") cfg.llm_model = unquote(val);
+                else if (key == "quant") {
+                    std::string q = unquote(val);
+                    auto resolved = resolve_llm_quant_model_path(q);
+                    if (!resolved) {
+                        if (err_out) *err_out = "Unknown llm.quant '" + q + "' (expected q6, q8, or bf16)";
+                        return std::nullopt;
+                    }
+                    cfg.llm_quant = q;
+                    if (!cfg.llm_model_explicit) cfg.llm_model = *resolved;
+                } else if (key == "model") {
+                    cfg.llm_model = unquote(val);
+                    cfg.llm_model_explicit = true;
+                }
                 else if (key == "max_window_tokens") cfg.llm_max_window_tokens = static_cast<uint32_t>(std::stoul(val));
                 else if (key == "persist_delta_state") cfg.llm_persist_delta_state = parse_bool(val);
                 else if (key == "state_path") cfg.llm_state_path = unquote(val);
@@ -177,6 +189,17 @@ std::optional<Config> parse_config_toml(const std::string& toml_text, std::strin
     }
 
     return cfg;
+}
+
+std::optional<std::string> resolve_llm_quant_model_path(const std::string& quant) {
+    std::string q = trim(quant);
+    std::transform(q.begin(), q.end(), q.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (q == "q6" || q == "q6_k") return "./models/gemma-4-E4B-qsol-v18-Q6_K.gguf";
+    if (q == "q8" || q == "q8_0") return "./models/gemma-4-E4B-qsol-v18-Q8_0.gguf";
+    if (q == "bf16") return "./models/gemma-4-E4B-qsol-v18-bf16.gguf";
+    return std::nullopt;
 }
 
 std::optional<Config> load_config_toml(const std::string& path, std::string* err_out) {

@@ -36,7 +36,7 @@ void print_usage() {
         "Usage: qsol <command> [options]\n"
         "Commands:\n"
         "  init [--out qsol.toml]                 Write default qsol.toml\n"
-        "  run  [--config qsol.toml] [--strict-offline] [--once]\n"
+        "  run  [--config qsol.toml] [--llm-quant q6|q8|bf16] [--llm-model <path>] [--strict-offline] [--once]\n"
         "  status [--config qsol.toml]            Show local store disk/slot stats\n"
         "  diff --ref <url> --qsol <url> [--account <pk>] [--owner <pk>]\n"
         "  version                                Print linked Agave/SVM & LLM info\n";
@@ -264,11 +264,19 @@ int main(int argc, char** argv) {
     std::vector<std::string> diff_accounts;
     std::vector<std::string> diff_owners;
     std::string init_out = "qsol.toml";
+    std::string llm_quant_cli;
+    std::string llm_model_cli;
 
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--config" && i + 1 < argc) config_path = argv[++i];
-        else if (arg == "--strict-offline") strict_offline_flag = true;
+        else if (arg == "--llm-quant") {
+            if (i + 1 >= argc) { std::cerr << "--llm-quant requires a value (q6, q8, or bf16)\n"; return 1; }
+            llm_quant_cli = argv[++i];
+        } else if (arg == "--llm-model") {
+            if (i + 1 >= argc) { std::cerr << "--llm-model requires a file path\n"; return 1; }
+            llm_model_cli = argv[++i];
+        } else if (arg == "--strict-offline") strict_offline_flag = true;
         else if (arg == "--once") run_once = true;
         else if (arg == "--out" && i + 1 < argc) init_out = argv[++i];
         else if (arg == "--ref" && i + 1 < argc) ref_url = argv[++i];
@@ -279,7 +287,8 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "version") {
-        std::cout << "qsol 0.1.0 | svm=" << qsol_svm_version() << "\n";
+        std::cout << "qsol 0.2.0 | svm=" << qsol_svm_version()
+                  << " | default_llm=gemma-4-E4B-qsol-v18-Q6_K.gguf (quants: q6, q8, bf16)\n";
         return 0;
     }
 
@@ -318,6 +327,21 @@ int main(int argc, char** argv) {
     }
     auto cfg = *cfg_opt;
     if (strict_offline_flag) cfg.strict_offline = true;
+    if (!llm_quant_cli.empty()) {
+        auto resolved = qsol::resolve_llm_quant_model_path(llm_quant_cli);
+        if (!resolved) {
+            std::cerr << "Invalid --llm-quant '" << llm_quant_cli
+                      << "' (expected q6, q8, or bf16)\n";
+            return 1;
+        }
+        cfg.llm_quant = llm_quant_cli;
+        cfg.llm_model = *resolved;
+        cfg.llm_model_explicit = false;
+    }
+    if (!llm_model_cli.empty()) {
+        cfg.llm_model = llm_model_cli;
+        cfg.llm_model_explicit = true;
+    }
 
     qsol::Store store;
     qsol::StoreConfig scfg;

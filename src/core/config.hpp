@@ -64,11 +64,17 @@ struct Config {
     bool llm_enabled = false;
     std::string llm_backend = "auto";
     bool hip_cpu_layer0_fallback = false;
-    std::string llm_model = "./models/Qwen3.5-0.8B-IQ4_XS.gguf";
-    uint32_t llm_max_window_tokens = 4096;
-    bool llm_persist_delta_state = true;
-    std::string llm_state_path = "./qsol-data/deltanet.state";
+    std::string llm_quant = "q6";
+    std::string llm_model = "./models/gemma-4-E4B-qsol-v18-Q6_K.gguf";
+    bool llm_model_explicit = false;
+    uint32_t llm_max_window_tokens = 16384;
+    bool llm_persist_delta_state = false;
+    std::string llm_state_path = "./qsol-data/llm.state";
 };
+
+// Maps CLI/TOML quant selector ("q6"|"q6_k", "q8"|"q8_0", "bf16") to the canonical v1.8 GGUF path.
+// Returns std::nullopt on unrecognized selectors so qsol fails loudly instead of silently falling back.
+std::optional<std::string> resolve_llm_quant_model_path(const std::string& quant);
 
 std::optional<Config> load_config_toml(const std::string& path, std::string* err_out = nullptr);
 std::optional<Config> parse_config_toml(const std::string& toml_text, std::string* err_out = nullptr);

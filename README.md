@@ -1,16 +1,16 @@
 # QwenSOL
 
-A lightweight **C++20 + Rust (Agave `4.5.1`)** Solana developer node with an embedded **`Qwen3.5-0.8B`** (`llama.cpp`, Gated DeltaNet) engine and a self-hostable stateless proof-carrying relay (**`qsol-relay`**).
+A lightweight **C++20 + Rust (Agave `4.5.1`)** Solana developer node with an embedded **`Gemma-4-E4B`** (`llama.cpp`, QwenSOL `v1.8` 65-tool fine-tune) engine and a self-hostable stateless proof-carrying relay (**`qsol-relay`**).
 
 QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you configure, bounded by a hard `max_disk_gb` cap in SQLite WAL, while verifying consensus proofs before state hits disk or the LLM.
 
 ## Highlights
 
-- **Tiny footprint:** Runs comfortably around ~540–650 MiB RAM for `qsol` (including `Qwen3.5-0.8B-IQ4_XS` loaded on GPU) plus ~240–260 MiB for `qsol-relay`, instead of hundreds of GB for a full validator.
+- **Compact footprint:** Lightweight C++20/Rust node plus **`Gemma-4-E4B-qsol-v18-Q6_K`** (`5.7 GB` default; selectable **`Q8_0`** `7.4 GB` or **`BF16`** `14 GB` via `--llm-quant`), plus ~250 MiB for `qsol-relay`, instead of hundreds of GB for a full validator.
 - **Hard consensus gate:** Unverified or malformed packets are dropped before storage or tokenization.
 - **App-scoped local replay (`crates/qsol-svm`):** Narrow C ABI wrapping exact **Agave `4.5.1`** crates — legacy, `v0` (ALT-resolved), and `v1` (`SIMD-0385`), `sBPF v0..v3` execution, top-level write-lock extraction, and Anchor/Codama IDL decoding (no RocksDB).
 - **Standalone CRDS gossip + Turbine relay (`qsol-relay`):** Built-in Agave `4.5.1` CRDS gossip leaf client, `serveRepair` peer recovery, UDP shred batch-drain (`32 MiB` `SO_RCVBUF`), and bounded async per-client TCP/TLS queues prioritizing `slot_cert` frames.
-- **Embedded `Qwen3.5-0.8B` (`qsol-llm`):** Native `llama.cpp` across **Metal** (macOS), **Vulkan** (Linux AMD/Intel/NVIDIA), optional **ROCm/HIP (`gfx1151`)**, best-effort **CUDA**, and **CPU**, with grammar-constrained JSON extraction (`/v1/extract`) and explicit Gated DeltaNet sequence snapshot/restore to prevent cross-request bleed.
+- **Embedded `Gemma-4-E4B` `v1.8` (`qsol-llm`):** Native `llama.cpp` across **Metal** (macOS), **Vulkan** (Linux AMD/Intel/NVIDIA), optional **ROCm/HIP (`gfx1151`)**, best-effort **CUDA**, and **CPU**, with chunked prefill (`n_ctx=16384`), grammar-constrained JSON extraction (`/v1/extract`), explicit sequence isolation, and deterministic safety helpers (`src/llm/agent_safety.{hpp,cpp}`).
 - **Drop-in RPC & PubSub:** Solana JSON-RPC (`:8899`), WebSocket PubSub (`:8900`), and HTTP/AI/NDJSON stream API (`:18090`), plus `qsol diff` for live parity comparison against a reference RPC.
 
 ## Architecture
@@ -23,7 +23,7 @@ QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you config
 | `qsol-runtime` | `src/runtime` | Consensus gate, exact Sealevel top-level write-lock dirty detection, immediate batched `getMultipleAccounts` refresh on dirty external accounts, and `--strict-offline` mode. |
 | `qsol-relay` | `src/relay`, `src/cli/qsol_relay_main.cpp` | Stateless proof-carrying relay (TCP / TCP+TLS), standalone CRDS gossip leaf client (`CrdsFilter`, `ContactInfo` v2), `serveRepair` ping/pong + deduped repair loop, and `DirtyWriteAlert` fan-out. |
 | `qsol-api` | `src/api` | Solana JSON-RPC (incl. batch arrays, `jsonParsed` SPL/Token-2022 mint decimals, mixed cache hit+miss merging), WebSocket PubSub, HTTP/AI/SSE streams, and zero-overhead `AccessGate` / `MeteringSink` seams (zero signing keys in `qsol`). |
-| `qsol-llm` | `src/llm` | `llama.cpp` runtime for `Qwen3.5-0.8B` (18 Gated DeltaNet + 6 Gated Attention layers), rolling KV eviction, async ingestion worker with query priority, and GBNF structured output. |
+| `qsol-llm` | `src/llm` | `llama.cpp` runtime for **`Gemma-4-E4B-qsol-v18`** (default `Q6_K`, `--llm-quant q6\|q8\|bf16`), chunked prefill (`n_ctx=16384`), control-token sanitization, zero-float `amount_spec` parser, alias normalization, bounded `RetryPolicy`, and GBNF structured output. |
 | `qsol-diff` | `src/diff` | Side-by-side RPC parity checker (`qsol diff --ref ... --qsol ...`). |
 
 ## Prerequisites
@@ -31,7 +31,7 @@ QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you config
 - C++20 compiler (Clang 16+ or GCC 13+), CMake 3.24+, Ninja
 - Rust toolchain `1.99.1` (pinned via `rust-toolchain.toml`)
 - OpenSSL and SQLite3 development headers
-- Optional: `Qwen3.5-0.8B-IQ4_XS.gguf` placed under `./models/` (or configured path in `qsol.toml`) to enable `qsol-llm` and the live LLM test
+- Optional: **`Gemma-4-E4B-QwenSOL-v1.8`** GGUF weights from [`bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF) placed under `./models/` (default `gemma-4-E4B-qsol-v18-Q6_K.gguf`) to enable `qsol-llm` and the live LLM test
 
 ## Quickstart
 
@@ -78,7 +78,17 @@ QwenSOL keeps only the programs, PDAs, and `spl-token-owner` accounts you config
      --state-dir ./qsol-data/relay \
      --shred-version 50093
 
+   # Download default Q6_K (5.7 GB) — or Q8_0 (7.4 GB) / BF16 (14 GB)
+   hf download bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF \
+     gemma-4-E4B-qsol-v18-Q6_K.gguf --local-dir ./models
+
+   # Default: loads Q6_K (./models/gemma-4-E4B-qsol-v18-Q6_K.gguf)
    ./build/linux-vulkan/qsol run --config qsol.toml
+
+   # Switch quant via CLI flag (overrides qsol.toml llm.quant/llm.model)
+   ./build/linux-vulkan/qsol run --config qsol.toml --llm-quant q8
+   ./build/linux-vulkan/qsol run --config qsol.toml --llm-quant bf16
+   ./build/linux-vulkan/qsol run --config qsol.toml --llm-model /path/to/custom.gguf
    ```
 
 4. **Check live RPC parity against a reference endpoint:**
@@ -108,15 +118,22 @@ Both `deploy/qsol.service` and `deploy/qsol-relay.service` run as an unprivilege
 - **Billing extension point:** `[billing]` reserves zero-overhead `AccessGate` / `MeteringSink` interfaces for external metering or `x402` sidecars. Today `mode = "none"` is the only active mode, and `qsol` holds zero signing keys.
 - **ROCm/HIP:** When running the `linux-rocm-gfx1151` preset, set `ROCBLAS_USE_HIPBLASLT=1` (already configured in `deploy/qsol.service`).
 
+## Gemma-4-E4B `v1.8` Model Releases (`81`-Case OOD Adversarial Harness)
+
+Weights hosted on Hugging Face: **[`bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF`](https://huggingface.co/bryceweiner/gemma-4-E4B-QwenSOL-v1.8-GGUF)** (Apache 2.0, merged from `google/gemma-4-E4B-it`).
+
+| Flag | File | Size | Total | `P0` (36) | `P1` (37) | `P2` (8) | `p50` (M4 Max Metal) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `--llm-quant q6` *(default)* | `gemma-4-E4B-qsol-v18-Q6_K.gguf` | **5.7 GB** | **76/81 (93.8%)** | **35/36** | **35/37** | **6/8** | 1,444 ms |
+| `--llm-quant q8` | `gemma-4-E4B-qsol-v18-Q8_0.gguf` | **7.4 GB** | **74/81 (91.4%)** | **33/36** | **35/37** | **6/8** | 1,338 ms |
+| `--llm-quant bf16` | `gemma-4-E4B-qsol-v18-bf16.gguf` | **14 GB** | **74/81 (91.4%)** | **33/36** | **35/37** | **6/8** | 1,949 ms |
+
+*`Q4_0` (`60/81`) and `Q4_K_M` (`62/81`) are intentionally excluded because naive post-training 4-bit quantization dropped 12–16 cases vs `Q6_K`/`Q8_0`/`BF16`. For reference, `Qwen3.5-0.8B v1.7-full` scored `43/81` and zero-shot `Gemma-4-E4B` scored `54/81`. Always keep deterministic checks (`agent_safety.hpp`) and an external policy-gated signer active — never trust raw LLM output alone for financial transactions.*
+
 ## Observed Measurements
 
-- **macOS Apple Silicon (`macos-metal`, `Qwen3.5-0.8B-IQ4_XS.gguf`, 470 MiB):**
-  - Model load: `465 ms` warm (`6,065 ms` cold shader compile)
-  - DeltaNet + KV snapshot: `19.69 MiB` — bit-identical across rejected unverified inputs and isolated queries
-  - GBNF structured JSON (`/v1/extract`): `13` tokens in `294 ms`
-  - Peak RSS: `829.95 MiB` warm (`848.8 MiB` cold)
-- **Linux AMD Radeon RADV (`linux-vulkan`, live mainnet soak):**
-  - Steady-state memory: `~541 MiB` (`qsol`) + `~253 MiB` (`qsol-relay`)
+- **Node soak — Linux AMD Radeon RADV (`linux-vulkan`, live mainnet):**
+  - Relay memory: `~253 MiB` (`qsol-relay`); node-only RSS depends on selected GGUF (`Q6_K` `5.7 GB` / `Q8_0` `7.4 GB` / `BF16` `14 GB`)
   - Live lag vs `api.mainnet-beta.solana.com`: `-1` to `-6` slots (`0` block-height drift after ~1 hour soak)
   - Replay / consensus: `44,553 / 44,553` local replays, `0` consensus rejections, `0` UDP drops on `:8100`/`:8101`
 

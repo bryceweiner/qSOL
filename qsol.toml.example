@@ -48,10 +48,11 @@ external_accounts = []                  # Extra watched pubkeys (oracles, mints,
 save = ["accounts", "transactions", "decoded_instructions", "logs", "certs"]
 
 [llm]
-enabled = false                         # Enable once GGUF weights are placed on disk
+enabled = false                         # Enable once Gemma-4-E4B v1.8 GGUF weights are placed under ./models/
 backend = "auto"                        # "auto" | "metal" | "vulkan" | "rocm" | "cuda" | "cpu"
-hip_cpu_layer0_fallback = false         # Emergency toggle for ROCm gfx1151 Gated DeltaNet fallback
-model = "./models/Qwen3.5-0.8B-IQ4_XS.gguf"
-max_window_tokens = 4096                # Bounds 6 full-attention layers (~24 MiB INT8 / ~48 MiB FP16)
-persist_delta_state = true              # Persists rolling Gated DeltaNet recurrent state
-state_path = "./qsol-data/deltanet.state"
+hip_cpu_layer0_fallback = false         # Emergency toggle for ROCm HIP (keeps layer 0 on CPU)
+quant = "q6"                            # "q6" (default, Q6_K 5.7G) | "q8" (Q8_0 7.4G) | "bf16" (14G); overridden by --llm-quant
+model = "./models/gemma-4-E4B-qsol-v18-Q6_K.gguf"
+max_window_tokens = 16384               # Fits 65-tool Gemma-4 prompts (~8.5K tok) + multi-turn history + 1K+ outputs
+persist_delta_state = false             # Optional KV state persistence on clean shutdown
+state_path = "./qsol-data/llm.state"

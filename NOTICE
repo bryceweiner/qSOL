@@ -12,5 +12,5 @@ This product includes or links against the following third-party components:
   Local patch: third_party/patches/llama-cpp-moshi-kv-cache.patch
 - Agave / Solana crates (crates/qsol-svm/Cargo.toml, Agave 4.5.1)
   https://github.com/anza-xyz/agave — Apache License 2.0
-- Qwen3.5-0.8B model weights (downloaded separately, not included in this repository)
-  Apache License 2.0
+- Gemma 4 E4B IT model weights by Google DeepMind (downloaded separately, not included in this repository)
+  https://huggingface.co/google/gemma-4-E4B-it — Apache License 2.0
