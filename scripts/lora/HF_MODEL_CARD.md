@@ -134,9 +134,9 @@ llama-server \
 
 ## SHA-256 Checksums
 ```text
-c071dc523254d641d2f1bc6b14d947a0fe36eba85feaf3e8d41a1a374ccd532c  gemma-4-E4B-qsol-v18-Q6_K.gguf
-187ae40e2bb8ae4ec8c745ab4c083e561696bb3c26aed98d4c71a8bb64803717  gemma-4-E4B-qsol-v18-Q8_0.gguf
-6b06fbff5ac6128ef3110abe429ddd675ca776fef4e5c86ed17fd37ec1e96cf5  gemma-4-E4B-qsol-v18-bf16.gguf
+2097378b6b3e5d23794a20b920e4bdfd672a83a353cfa6317c3363e19dedf873  gemma-4-E4B-qsol-v18-Q6_K.gguf
+84549c68f9792d90e91a4ed2312b4d70f4493dbfd6b4ae8f4d645ea6b8cb4177  gemma-4-E4B-qsol-v18-Q8_0.gguf
+71173920dd29e54da154b5b7178dddbf1f05a41f4165e83aace3a5b1621f85a2  gemma-4-E4B-qsol-v18-bf16.gguf
 ```
 
 ## License
