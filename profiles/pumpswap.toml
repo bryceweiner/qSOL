@@ -1,5 +1,5 @@
 # Draft QwenSOL Program Profile: PumpSwap (Pump.fun AMM)
-# Copy into QwenSOL repo profiles/pumpswap.toml after EVO-X3 shadow deployment.
+# Copy into QwenSOL repo profiles/pumpswap.toml for PumpSwap indexing.
 # Verify current mainnet IDL before enabling local tx building:
 #   anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA -o idls/pumpswap.json
 
