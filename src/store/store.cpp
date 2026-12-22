@@ -849,13 +849,14 @@ bool Store::put_cert(const BlockFinalizationCert& cert, const std::vector<uint8_
     return ok;
 }
 
-bool Store::append_event(const VerifiedEvent& ev) {
+bool Store::append_event(const VerifiedEvent& ev, bool persist_to_db) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return false;
     hot_ring_.push_back(ev);
     while (hot_ring_.size() > cfg_.hot_ring_slots) {
         hot_ring_.pop_front();
     }
+    if (!persist_to_db) return true;
     uint64_t byte_size = 32 + 32 + 64 + ev.kind.size() + ev.summary_json.size() + 32;
     sqlite3_stmt* stmt = nullptr;
     const char* sql =

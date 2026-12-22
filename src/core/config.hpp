@@ -38,6 +38,7 @@ struct Config {
     uint32_t hot_ring_slots = 4096;
     double max_disk_gb = 20.0;
     std::string eviction = "oldest-slot";
+    bool retain_history = true;
 
     // [server]
     std::string rpc_listen = "127.0.0.1:18899";

@@ -30,13 +30,27 @@ struct FinalizedTxBundle {
     std::optional<BlockFinalizationCert> block_cert;
 };
 
+struct ProgramSavePolicy {
+    bool accounts = true;
+    bool account_history = true;
+    bool transactions = true;
+    bool decoded_instructions = true;
+    bool logs = true;
+    bool certs = true;
+    bool events = true;
+};
+
+ProgramSavePolicy parse_program_save_policy(const std::vector<std::string>& save);
+
 struct RuntimeConfig {
     bool strict_offline = false;
     bool require_consensus_proofs = true;
+    bool retain_history = true;
     std::vector<Pubkey> watched_programs;
     std::vector<Pubkey> external_accounts;
     std::vector<Pubkey> indexed_spl_token_owners;
     std::unordered_map<std::string, std::string> program_idls; // program_id_b58 -> idl_json
+    std::unordered_map<std::string, ProgramSavePolicy> program_save_policies; // program_id_b58 -> policy
 };
 
 struct RuntimeMetrics {
@@ -106,7 +120,8 @@ private:
     bool verify_bundle(const FinalizedTxBundle& bundle, std::string* reason_out);
     bool is_watched_pubkey(const Pubkey& pk) const;
     bool is_watched_program(const Pubkey& pk) const;
-    void emit_event(const VerifiedEvent& ev);
+    ProgramSavePolicy save_policy_for(const Pubkey& pid) const;
+    void emit_event(const VerifiedEvent& ev, bool persist_to_db = true);
     void maybe_enforce_disk_budget();
 
     Store& store_;

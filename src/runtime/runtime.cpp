@@ -1,6 +1,7 @@
 #include "runtime/runtime.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <unordered_set>
 
@@ -133,8 +134,49 @@ void Runtime::maybe_enforce_disk_budget() {
     }
 }
 
-void Runtime::emit_event(const VerifiedEvent& ev) {
-    store_.append_event(ev);
+ProgramSavePolicy parse_program_save_policy(const std::vector<std::string>& save) {
+    ProgramSavePolicy p;
+    p.accounts = false;
+    p.account_history = false;
+    p.transactions = false;
+    p.decoded_instructions = false;
+    p.logs = false;
+    p.certs = false;
+    p.events = false;
+    bool explicit_history = false;
+    bool explicit_events = false;
+    for (std::string item : save) {
+        std::transform(item.begin(), item.end(), item.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (item == "accounts") p.accounts = true;
+        else if (item == "history" || item == "account_history") { p.account_history = true; explicit_history = true; }
+        else if (item == "transactions") p.transactions = true;
+        else if (item == "decoded_instructions") p.decoded_instructions = true;
+        else if (item == "logs") p.logs = true;
+        else if (item == "certs") p.certs = true;
+        else if (item == "events") { p.events = true; explicit_events = true; }
+    }
+    if (!explicit_history && p.accounts && p.transactions) p.account_history = true;
+    if (!explicit_events && p.transactions) p.events = true;
+    return p;
+}
+
+ProgramSavePolicy Runtime::save_policy_for(const Pubkey& pid) const {
+    ProgramSavePolicy p;
+    auto it = cfg_.program_save_policies.find(enc::pubkey_to_b58(pid));
+    if (it != cfg_.program_save_policies.end()) p = it->second;
+    if (!cfg_.retain_history) {
+        p.account_history = false;
+        p.transactions = false;
+        p.decoded_instructions = false;
+        p.logs = false;
+        p.events = false;
+    }
+    return p;
+}
+
+void Runtime::emit_event(const VerifiedEvent& ev, bool persist_to_db) {
+    store_.append_event(ev, persist_to_db);
     std::vector<VerifiedEventCallback> cbs;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -230,7 +272,7 @@ size_t Runtime::flush_dirty_refreshes() {
         if (acct.lamports == 0) {
             store_.delete_account(acct.pubkey);
         } else {
-            store_.upsert_account(acct, true);
+            store_.upsert_account(acct, cfg_.retain_history);
         }
         store_.clear_dirty(acct.pubkey);
         std::vector<AccountUpdateCallback> acbs;
@@ -254,10 +296,6 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
         std::lock_guard<std::mutex> lk(mu_);
         metrics_.txs_rejected_consensus++;
         return false;
-    }
-
-    if (bundle.block_cert) {
-        store_.put_cert(*bundle.block_cert, {});
     }
 
     // 2. Parse tx (legacy, v0 w/ ALT lookup, or v1 SIMD-0385 inline <=96 accounts).
@@ -367,9 +405,14 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
             ev.signature = sig;
             ev.kind = "dirty_alert";
             ev.summary_json = json{{"slot", bundle.slot}, {"sig", enc::sig_to_b58(sig)}}.dump();
-            emit_event(ev);
+            emit_event(ev, cfg_.retain_history);
         }
         return true;
+    }
+
+    const ProgramSavePolicy save_pol = save_policy_for(matched_pid);
+    if (bundle.block_cert && save_pol.certs && cfg_.retain_history) {
+        store_.put_cert(*bundle.block_cert, {});
     }
 
     {
@@ -409,7 +452,7 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
             if (acct.lamports == 0) {
                 store_.delete_account(acct.pubkey);
             } else {
-                store_.upsert_account(acct, true);
+                store_.upsert_account(acct, cfg_.retain_history);
             }
             store_.clear_dirty(acct.pubkey);
         }
@@ -455,38 +498,43 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
     txrec.fee_lamports = replay.value("fee_lamports", 0ULL);
     txrec.compute_units = replay.value("compute_units_consumed", 0ULL);
     txrec.error_json = replay.contains("error") ? replay["error"].dump() : "null";
-    txrec.logs_json = replay.contains("logs") ? replay["logs"].dump() : "[]";
+    txrec.logs_json = (save_pol.logs && replay.contains("logs")) ? replay["logs"].dump() : "[]";
     txrec.raw_tx = bundle.raw_tx;
-    txrec.decoded_ix_json = parsed.contains("instructions") ? parsed["instructions"].dump() : "[]";
+    txrec.decoded_ix_json = (save_pol.decoded_instructions && parsed.contains("instructions"))
+        ? parsed["instructions"].dump() : "[]";
 
-    // Optional IDL decode pass if user supplied an Anchor/Codama IDL JSON.
-    auto idl_it = cfg_.program_idls.find(enc::pubkey_to_b58(matched_pid));
-    if (idl_it != cfg_.program_idls.end() && parsed.contains("instructions") && parsed["instructions"].is_array()) {
-        json decoded = json::array();
-        for (const auto& ix : parsed["instructions"]) {
-            if (ix.value("program_id", "") == enc::pubkey_to_b58(matched_pid) &&
-                ix.contains("data_b64") && ix["data_b64"].is_string()) {
-                auto bytes = enc::from_base64(ix["data_b64"].get<std::string>());
-                if (bytes) {
-                    char* derr = nullptr;
-                    char* dec_c = qsol_svm_decode_ix_json(
-                        idl_it->second.c_str(), bytes->data(), bytes->size(), &derr);
-                    if (dec_c) {
-                        auto d = json::parse(dec_c, nullptr, false);
-                        if (!d.is_discarded()) decoded.push_back(d);
-                        qsol_svm_free_str(dec_c);
+    // Optional IDL decode pass if user supplied an Anchor/Codama IDL JSON and retains decoded tx history.
+    if (save_pol.transactions && save_pol.decoded_instructions) {
+        auto idl_it = cfg_.program_idls.find(enc::pubkey_to_b58(matched_pid));
+        if (idl_it != cfg_.program_idls.end() && parsed.contains("instructions") && parsed["instructions"].is_array()) {
+            json decoded = json::array();
+            for (const auto& ix : parsed["instructions"]) {
+                if (ix.value("program_id", "") == enc::pubkey_to_b58(matched_pid) &&
+                    ix.contains("data_b64") && ix["data_b64"].is_string()) {
+                    auto bytes = enc::from_base64(ix["data_b64"].get<std::string>());
+                    if (bytes) {
+                        char* derr = nullptr;
+                        char* dec_c = qsol_svm_decode_ix_json(
+                            idl_it->second.c_str(), bytes->data(), bytes->size(), &derr);
+                        if (dec_c) {
+                            auto d = json::parse(dec_c, nullptr, false);
+                            if (!d.is_discarded()) decoded.push_back(d);
+                            qsol_svm_free_str(dec_c);
+                        }
+                        qsol_svm_free_str(derr);
                     }
-                    qsol_svm_free_str(derr);
                 }
             }
+            if (!decoded.empty()) txrec.decoded_ix_json = decoded.dump();
         }
-        if (!decoded.empty()) txrec.decoded_ix_json = decoded.dump();
     }
 
-    store_.put_transaction(txrec);
+    if (save_pol.transactions) {
+        store_.put_transaction(txrec);
+    }
 
     // Persist locally-replayed modified accounts with explicit provenance.
-    if (replay.contains("modified_accounts") && replay["modified_accounts"].is_array()) {
+    if (save_pol.accounts && replay.contains("modified_accounts") && replay["modified_accounts"].is_array()) {
         for (const auto& ma : replay["modified_accounts"]) {
             auto pk = enc::b58_to_pubkey(ma.value("pubkey", ""));
             auto ow = enc::b58_to_pubkey(ma.value("owner", ""));
@@ -501,7 +549,7 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
             rec.slot = bundle.slot;
             rec.provenance = Provenance::LocallyReplayed;
             rec.data = std::move(*data);
-            store_.upsert_account(rec, true);
+            store_.upsert_account(rec, save_pol.account_history);
             store_.clear_dirty(rec.pubkey);
             std::vector<AccountUpdateCallback> acbs;
             {
@@ -547,7 +595,7 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
         {"compute_units", txrec.compute_units},
         {"decoded", json::parse(txrec.decoded_ix_json, nullptr, false)},
     }.dump();
-    emit_event(ev);
+    emit_event(ev, save_pol.events);
     return true;
 }
 
@@ -565,7 +613,9 @@ bool Runtime::ingest_slot_cert(const SlotCertFrame& frame, std::string* reason_o
             return false;
         }
     }
-    store_.put_cert(frame.cert, {});
+    if (cfg_.retain_history) {
+        store_.put_cert(frame.cert, {});
+    }
     const uint64_t prev_slot = store_.latest_slot();
     if (frame.slot > prev_slot) {
         store_.set_meta("latest_slot", std::to_string(frame.slot));
@@ -596,7 +646,7 @@ bool Runtime::ingest_slot_cert(const SlotCertFrame& frame, std::string* reason_o
         {"block_id_hex", enc::to_hex(frame.block_id.data(), 32)},
         {"fast_path", frame.cert.fast_path},
     }.dump();
-    emit_event(ev);
+    emit_event(ev, cfg_.retain_history);
     return true;
 }
 

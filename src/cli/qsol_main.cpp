@@ -36,7 +36,7 @@ void print_usage() {
         "Usage: qsol <command> [options]\n"
         "Commands:\n"
         "  init [--out qsol.toml]                 Write default qsol.toml\n"
-        "  run  [--config qsol.toml] [--llm-quant q6|q8|bf16] [--llm-model <path>] [--strict-offline] [--once]\n"
+        "  run  [--config qsol.toml] [--llm-quant q6|q8|bf16] [--llm-model <path>] [--strict-offline] [--retain-history|--no-retain-history] [--once]\n"
         "  status [--config qsol.toml]            Show local store disk/slot stats\n"
         "  diff --ref <url> --qsol <url> [--account <pk>] [--owner <pk>]\n"
         "  version                                Print linked Agave/SVM & LLM info\n";
@@ -258,6 +258,7 @@ int main(int argc, char** argv) {
     std::string cmd = (argc >= 2) ? argv[1] : "version";
     std::string config_path = "qsol.toml";
     bool strict_offline_flag = false;
+    std::optional<bool> retain_history_cli;
     bool run_once = false;
     std::string ref_url = "http://127.0.0.1:8899";
     std::string qsol_url = "http://127.0.0.1:18899";
@@ -277,6 +278,8 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) { std::cerr << "--llm-model requires a file path\n"; return 1; }
             llm_model_cli = argv[++i];
         } else if (arg == "--strict-offline") strict_offline_flag = true;
+        else if (arg == "--retain-history") retain_history_cli = true;
+        else if (arg == "--no-retain-history") retain_history_cli = false;
         else if (arg == "--once") run_once = true;
         else if (arg == "--out" && i + 1 < argc) init_out = argv[++i];
         else if (arg == "--ref" && i + 1 < argc) ref_url = argv[++i];
@@ -327,6 +330,7 @@ int main(int argc, char** argv) {
     }
     auto cfg = *cfg_opt;
     if (strict_offline_flag) cfg.strict_offline = true;
+    if (retain_history_cli.has_value()) cfg.retain_history = *retain_history_cli;
     if (!llm_quant_cli.empty()) {
         auto resolved = qsol::resolve_llm_quant_model_path(llm_quant_cli);
         if (!resolved) {
@@ -400,9 +404,14 @@ int main(int argc, char** argv) {
 
     qsol::RuntimeConfig rcfg;
     rcfg.strict_offline = cfg.strict_offline;
+    rcfg.retain_history = cfg.retain_history;
     rcfg.require_consensus_proofs = (cfg.source != "fixture-noproof");
+    qsol::log::info("main", std::string("History retention: ") +
+                            (cfg.retain_history ? "enabled (subject to per-program save=[])"
+                                                : "disabled (live accounts + RAM hot ring only)"));
     for (const auto& p : cfg.programs) {
         if (auto pk = qsol::enc::b58_to_pubkey(p.id)) rcfg.watched_programs.push_back(*pk);
+        rcfg.program_save_policies[p.id] = qsol::parse_program_save_policy(p.save);
         if (!p.idl.empty()) {
             auto idl_txt = read_file_all(p.idl);
             if (!idl_txt.empty()) rcfg.program_idls[p.id] = std::move(idl_txt);

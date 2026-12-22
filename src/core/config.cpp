@@ -141,6 +141,7 @@ std::optional<Config> parse_config_toml(const std::string& toml_text, std::strin
                 else if (key == "hot_ring_slots") cfg.hot_ring_slots = static_cast<uint32_t>(std::stoul(val));
                 else if (key == "max_disk_gb") cfg.max_disk_gb = std::stod(val);
                 else if (key == "eviction") cfg.eviction = unquote(val);
+                else if (key == "retain_history") cfg.retain_history = parse_bool(val);
             } else if (section == "server") {
                 if (key == "rpc_listen") cfg.rpc_listen = unquote(val);
                 else if (key == "ws_listen") cfg.ws_listen = unquote(val);

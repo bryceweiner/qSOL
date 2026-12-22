@@ -104,8 +104,8 @@ public:
     // Consensus certificates (evictable oldest-slot-first).
     bool put_cert(const BlockFinalizationCert& cert, const std::vector<uint8_t>& raw_cert);
 
-    // Verified slot event stream (RAM hot ring + SQLite spill for from_slot replay).
-    bool append_event(const VerifiedEvent& ev);
+    // Verified slot event stream (RAM hot ring + optional SQLite spill for from_slot replay).
+    bool append_event(const VerifiedEvent& ev, bool persist_to_db = true);
     std::vector<VerifiedEvent> events_from_slot(uint64_t from_slot, size_t limit = 1000) const;
 
     // Dirty-write tracking queue.

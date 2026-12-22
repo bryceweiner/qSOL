@@ -1690,6 +1690,43 @@ void test_o1_store_stats_and_retention_cap() {
         CHECK(store.block_height() == 801); // offline: estimates locally
     }
 
+    // 4. retain_history = false + per-program save=[] policy parsing & RAM hot-ring delivery.
+    {
+        auto parsed_def = qsol::parse_config_toml("[storage]\nmax_disk_gb = 20\n", &err);
+        CHECK(parsed_def.has_value() && parsed_def->retain_history);
+        auto parsed_off = qsol::parse_config_toml("[storage]\nretain_history = false\n", &err);
+        CHECK(parsed_off.has_value() && !parsed_off->retain_history);
+
+        auto p_full = qsol::parse_program_save_policy({"accounts", "transactions", "decoded_instructions", "logs", "certs"});
+        CHECK(p_full.accounts && p_full.account_history && p_full.transactions && p_full.decoded_instructions && p_full.logs && p_full.certs && p_full.events);
+        auto p_acct_only = qsol::parse_program_save_policy({"accounts", "certs"});
+        CHECK(p_acct_only.accounts && !p_acct_only.account_history && !p_acct_only.transactions && !p_acct_only.decoded_instructions && !p_acct_only.logs && p_acct_only.certs && !p_acct_only.events);
+        auto p_hist = qsol::parse_program_save_policy({"accounts", "history"});
+        CHECK(p_hist.accounts && p_hist.account_history && !p_hist.transactions && !p_hist.events);
+        auto p_ev = qsol::parse_program_save_policy({"accounts", "events"});
+        CHECK(p_ev.accounts && !p_ev.account_history && !p_ev.transactions && p_ev.events);
+        auto p_empty = qsol::parse_program_save_policy({});
+        CHECK(!p_empty.accounts && !p_empty.transactions && !p_empty.certs && !p_empty.events);
+
+        uint64_t ev_before = store.stats().slot_events;
+        size_t cb_count = 0;
+        qsol::RuntimeConfig rcfg_nohist;
+        rcfg_nohist.require_consensus_proofs = false;
+        rcfg_nohist.retain_history = false;
+        qsol::Runtime rt_nohist(store, bls, rcfg_nohist);
+        CHECK(rt_nohist.init(&err));
+        rt_nohist.add_event_callback([&](const qsol::VerifiedEvent&) { cb_count++; });
+        qsol::SlotCertFrame f;
+        f.slot = 999;
+        f.cert.slot = 999;
+        CHECK(rt_nohist.ingest_slot_cert(f, &err));
+        CHECK(store.latest_slot() == 999);
+        CHECK(store.stats().slot_events == ev_before); // zero SQLite slot_events persisted
+        CHECK(cb_count == 1);                          // live callback still fired
+        auto hr = store.events_from_slot(999, 5);
+        CHECK(hr.size() == 1 && hr[0].slot == 999);    // RAM hot ring still serves it
+    }
+
     store.close();
     fs::remove_all(tmp);
     g_passed++;
