@@ -76,6 +76,10 @@ struct Config {
 // Returns std::nullopt on unrecognized selectors so qsol fails loudly instead of silently falling back.
 std::optional<std::string> resolve_llm_quant_model_path(const std::string& quant);
 
+// Effective global disk ceiling honoring both [storage].max_disk_gb and per-program
+// [[programs]].max_disk_gb budgets (adds bounded headroom for pinned accounts/certs/WAL).
+uint64_t effective_max_disk_bytes(const Config& cfg);
+
 std::optional<Config> load_config_toml(const std::string& path, std::string* err_out = nullptr);
 std::optional<Config> parse_config_toml(const std::string& toml_text, std::string* err_out = nullptr);
 bool parse_host_port(const std::string& addr, std::string& host, uint16_t& port);

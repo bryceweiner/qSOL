@@ -726,8 +726,7 @@ std::string ApiServer::dispatch_rpc_single(
     json id = req.contains("id") ? req["id"] : json(nullptr);
     std::string method = req.value("method", "");
     json params = req.contains("params") && req["params"].is_array() ? req["params"] : json::array();
-    auto st = store_.stats();
-    uint64_t cur_slot = st.latest_slot;
+    uint64_t cur_slot = store_.latest_slot();
 
     auto ok_res = [&](json result) {
         return json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}}.dump();
@@ -769,17 +768,17 @@ std::string ApiServer::dispatch_rpc_single(
         return ok_res(cur_slot);
     }
     if (method == "getBlockHeight") {
-        return ok_res(st.block_height);
+        return ok_res(store_.block_height());
     }
     if (method == "getEpochInfo") {
         uint64_t slots_in_epoch = 432000ULL;
         return ok_res({
             {"absoluteSlot", cur_slot},
-            {"blockHeight", st.block_height},
+            {"blockHeight", store_.block_height()},
             {"epoch", cur_slot / slots_in_epoch},
             {"slotIndex", cur_slot % slots_in_epoch},
             {"slotsInEpoch", slots_in_epoch},
-            {"transactionCount", st.tx_count},
+            {"transactionCount", store_.tx_count()},
         });
     }
     if (method == "getLatestBlockhash") {
@@ -792,7 +791,7 @@ std::string ApiServer::dispatch_rpc_single(
             last_valid = latest_bh_last_valid_;
             bh_slot = latest_bh_slot_;
         }
-        if (bh.empty()) bh = st.latest_blockhash;
+        if (bh.empty()) bh = store_.latest_blockhash();
         if (bh.empty() && !cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
             prov_out = "rpc-fallback";
             std::string ferr;
@@ -801,7 +800,7 @@ std::string ApiServer::dispatch_rpc_single(
             return err_res(-32005, ferr);
         }
         uint64_t ctx_slot = (bh_slot > cur_slot) ? bh_slot : cur_slot;
-        uint64_t valid_bh = (last_valid > 0) ? last_valid : (st.block_height + 150);
+        uint64_t valid_bh = (last_valid > 0) ? last_valid : (store_.block_height() + 150);
         return ok_res({
             {"context", {{"slot", ctx_slot}}},
             {"value", {{"blockhash", bh.empty() ? "11111111111111111111111111111111" : bh},
@@ -810,7 +809,7 @@ std::string ApiServer::dispatch_rpc_single(
     }
     if (method == "isBlockhashValid") {
         std::string qbh = (!params.empty() && params[0].is_string()) ? params[0].get<std::string>() : "";
-        bool valid = !qbh.empty() && is_recent_blockhash(qbh, st.block_height);
+        bool valid = !qbh.empty() && is_recent_blockhash(qbh, store_.block_height());
         if (!cfg_.strict_offline && !cfg_.rpc_fallback.empty()) {
             // Only answer locally when we hold an unexpired lastValidBlockHeight; otherwise ask upstream.
             if (!valid) {
@@ -820,7 +819,7 @@ std::string ApiServer::dispatch_rpc_single(
                 if (fb.empty()) return err_res(-32005, ferr);
                 return fb;
             }
-        } else if (!valid && !qbh.empty() && qbh == st.latest_blockhash) {
+        } else if (!valid && !qbh.empty() && qbh == store_.latest_blockhash()) {
             valid = true;
         }
         return ok_res({{"context", {{"slot", cur_slot}}}, {"value", valid}});
@@ -1226,7 +1225,7 @@ void ApiServer::handle_http_conn(int fd, int mode) {
         }
 
         if (req.path == "/health") {
-            auto hs = check_health(store_.stats().latest_slot);
+            auto hs = check_health(store_.latest_slot());
             std::string b = json{
                 {"status", hs.healthy ? "ok" : "behind"},
                 {"healthy", hs.healthy},

@@ -70,6 +70,61 @@ std::string col_text(sqlite3_stmt* stmt, int col) {
     return {reinterpret_cast<const char*>(p), static_cast<size_t>(len)};
 }
 
+uint64_t parse_u64_meta(const std::string& s) {
+    if (s.empty() || s[0] == '-' || s[0] == '+') return 0;
+    try {
+        size_t pos = 0;
+        unsigned long long v = std::stoull(s, &pos);
+        return (pos == s.size()) ? static_cast<uint64_t>(v) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+void sat_sub(uint64_t& counter, uint64_t delta) {
+    counter = (delta >= counter) ? 0 : (counter - delta);
+}
+
+bool row_exists_blob(sqlite3* db, const char* sql, const void* data, int len) {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_blob(stmt, 1, data, len, SQLITE_TRANSIENT);
+    bool exists = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return exists;
+}
+
+bool row_exists_slot_pk(sqlite3* db, uint64_t slot, const Pubkey& pk) {
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "SELECT 1 FROM account_history WHERE slot=?1 AND pubkey=?2 LIMIT 1;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(slot));
+    sqlite3_bind_blob(stmt, 2, pk.data(), 32, SQLITE_TRANSIENT);
+    bool exists = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return exists;
+}
+
+struct ScopedTxn {
+    sqlite3* db = nullptr;
+    bool active = false;
+    explicit ScopedTxn(sqlite3* d) : db(d) {
+        if (db && sqlite3_exec(db, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) == SQLITE_OK) {
+            active = true;
+        }
+    }
+    bool commit() {
+        if (!active) return false;
+        active = false;
+        return sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    ~ScopedTxn() {
+        if (active && db) {
+            sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        }
+    }
+};
+
 } // namespace
 
 Pubkey Store::spl_token_program_id() {
@@ -161,6 +216,7 @@ bool Store::open(const StoreConfig& cfg, std::string* err_out) {
         db_ = nullptr;
         return false;
     }
+    load_cached_counters_locked();
     return true;
 }
 
@@ -171,6 +227,47 @@ void Store::close() {
         db_ = nullptr;
     }
     hot_ring_.clear();
+    pruned_rows_total_ = 0;
+    live_accounts_ = 0;
+    tx_count_ = 0;
+    history_rows_ = 0;
+    slot_events_ = 0;
+    dirty_count_ = 0;
+    latest_slot_ = 0;
+    block_height_ = 0;
+    latest_blockhash_.clear();
+}
+
+void Store::load_cached_counters_locked() {
+    if (!db_) return;
+    auto count_q = [&](const char* sql) -> uint64_t {
+        sqlite3_stmt* stmt = nullptr;
+        uint64_t v = 0;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(stmt) == SQLITE_ROW) v = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
+            sqlite3_finalize(stmt);
+        }
+        return v;
+    };
+    live_accounts_ = count_q("SELECT COUNT(*) FROM accounts_live;");
+    tx_count_ = count_q("SELECT COUNT(*) FROM transactions;");
+    history_rows_ = count_q("SELECT COUNT(*) FROM account_history;");
+    slot_events_ = count_q("SELECT COUNT(*) FROM slot_events;");
+    dirty_count_ = count_q("SELECT COUNT(*) FROM dirty_accounts;");
+
+    auto get_m = [&](const char* k) -> std::string {
+        sqlite3_stmt* stmt = nullptr;
+        std::string v;
+        if (sqlite3_prepare_v2(db_, "SELECT value FROM meta WHERE key=?1;", -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, k, -1, SQLITE_STATIC);
+            if (sqlite3_step(stmt) == SQLITE_ROW) v = col_text(stmt, 0);
+            sqlite3_finalize(stmt);
+        }
+        return v;
+    };
+    latest_slot_ = parse_u64_meta(get_m("latest_slot"));
+    block_height_ = parse_u64_meta(get_m("block_height"));
+    latest_blockhash_ = get_m("latest_blockhash");
 }
 
 bool Store::exec_sql(const char* sql, std::string* err_out) const {
@@ -295,9 +392,14 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
         }
         sqlite3_bind_blob(dstmt, 1, acct.pubkey.data(), 32, SQLITE_TRANSIENT);
         bool ok = (sqlite3_step(dstmt) == SQLITE_DONE);
+        if (ok) {
+            int ch = sqlite3_changes(db_);
+            if (ch > 0) sat_sub(live_accounts_, static_cast<uint64_t>(ch));
+        }
         sqlite3_finalize(dstmt);
 
         if (ok && record_history) {
+            bool hexists = row_exists_slot_pk(db_, acct.slot, acct.pubkey);
             sqlite3_stmt* hstmt = nullptr;
             const char* hsql =
                 "INSERT OR REPLACE INTO account_history(slot, pubkey, owner, lamports, provenance, data, byte_size) "
@@ -309,7 +411,7 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
                 sqlite3_bind_int(hstmt, 4, static_cast<int>(acct.provenance));
                 sqlite3_bind_blob(hstmt, 5, "", 0, SQLITE_TRANSIENT);
                 sqlite3_bind_int64(hstmt, 6, static_cast<sqlite3_int64>(byte_size));
-                sqlite3_step(hstmt);
+                if (sqlite3_step(hstmt) == SQLITE_DONE && !hexists) history_rows_++;
                 sqlite3_finalize(hstmt);
             }
         }
@@ -319,6 +421,8 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
     auto token_owner = acct.token_owner.has_value()
         ? acct.token_owner
         : extract_spl_token_owner(acct.owner, acct.data);
+
+    bool existed = row_exists_blob(db_, "SELECT 1 FROM accounts_live WHERE pubkey=?1 LIMIT 1;", acct.pubkey.data(), 32);
 
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
@@ -345,8 +449,10 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
 
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
+    if (ok && !existed) live_accounts_++;
 
     if (ok && record_history) {
+        bool hexists = row_exists_slot_pk(db_, acct.slot, acct.pubkey);
         sqlite3_stmt* hstmt = nullptr;
         const char* hsql =
             "INSERT OR REPLACE INTO account_history(slot, pubkey, owner, lamports, provenance, data, byte_size) "
@@ -360,7 +466,7 @@ bool Store::upsert_account(const AccountRecord& acct, bool record_history) {
             sqlite3_bind_blob(hstmt, 6, acct.data.empty() ? "" : reinterpret_cast<const char*>(acct.data.data()),
                               static_cast<int>(acct.data.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int64(hstmt, 7, static_cast<sqlite3_int64>(byte_size));
-            sqlite3_step(hstmt);
+            if (sqlite3_step(hstmt) == SQLITE_DONE && !hexists) history_rows_++;
             sqlite3_finalize(hstmt);
         }
     }
@@ -376,12 +482,19 @@ bool Store::delete_account(const Pubkey& pubkey) {
     }
     sqlite3_bind_blob(stmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    if (ok) {
+        int ch = sqlite3_changes(db_);
+        if (ch > 0) sat_sub(live_accounts_, static_cast<uint64_t>(ch));
+    }
     sqlite3_finalize(stmt);
 
     sqlite3_stmt* dstmt = nullptr;
     if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dstmt, nullptr) == SQLITE_OK) {
         sqlite3_bind_blob(dstmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
-        sqlite3_step(dstmt);
+        if (sqlite3_step(dstmt) == SQLITE_DONE) {
+            int ch = sqlite3_changes(db_);
+            if (ch > 0) sat_sub(dirty_count_, static_cast<uint64_t>(ch));
+        }
         sqlite3_finalize(dstmt);
     }
     return ok;
@@ -407,6 +520,7 @@ size_t Store::delete_stale_token_accounts(
     sqlite3_finalize(stmt);
 
     size_t deleted = 0;
+    ScopedTxn txn(db_);
     for (const auto& pk : existing) {
         bool keep = false;
         for (const auto& k : keep_pubkeys) {
@@ -416,16 +530,26 @@ size_t Store::delete_stale_token_accounts(
         sqlite3_stmt* del = nullptr;
         if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &del, nullptr) == SQLITE_OK) {
             sqlite3_bind_blob(del, 1, pk.data(), 32, SQLITE_TRANSIENT);
-            if (sqlite3_step(del) == SQLITE_DONE) deleted++;
+            if (sqlite3_step(del) == SQLITE_DONE) {
+                int ch = sqlite3_changes(db_);
+                if (ch > 0) {
+                    sat_sub(live_accounts_, static_cast<uint64_t>(ch));
+                    deleted += static_cast<size_t>(ch);
+                }
+            }
             sqlite3_finalize(del);
         }
         sqlite3_stmt* dd = nullptr;
         if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dd, nullptr) == SQLITE_OK) {
             sqlite3_bind_blob(dd, 1, pk.data(), 32, SQLITE_TRANSIENT);
-            sqlite3_step(dd);
+            if (sqlite3_step(dd) == SQLITE_DONE) {
+                int ch = sqlite3_changes(db_);
+                if (ch > 0) sat_sub(dirty_count_, static_cast<uint64_t>(ch));
+            }
             sqlite3_finalize(dd);
         }
     }
+    txn.commit();
     return deleted;
 }
 
@@ -451,6 +575,7 @@ size_t Store::delete_stale_token_accounts_by_mint(
     sqlite3_finalize(stmt);
 
     size_t deleted = 0;
+    ScopedTxn txn(db_);
     for (const auto& pk : existing) {
         bool keep = false;
         for (const auto& k : keep_pubkeys) {
@@ -460,16 +585,26 @@ size_t Store::delete_stale_token_accounts_by_mint(
         sqlite3_stmt* del = nullptr;
         if (sqlite3_prepare_v2(db_, "DELETE FROM accounts_live WHERE pubkey=?1;", -1, &del, nullptr) == SQLITE_OK) {
             sqlite3_bind_blob(del, 1, pk.data(), 32, SQLITE_TRANSIENT);
-            if (sqlite3_step(del) == SQLITE_DONE) deleted++;
+            if (sqlite3_step(del) == SQLITE_DONE) {
+                int ch = sqlite3_changes(db_);
+                if (ch > 0) {
+                    sat_sub(live_accounts_, static_cast<uint64_t>(ch));
+                    deleted += static_cast<size_t>(ch);
+                }
+            }
             sqlite3_finalize(del);
         }
         sqlite3_stmt* dd = nullptr;
         if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &dd, nullptr) == SQLITE_OK) {
             sqlite3_bind_blob(dd, 1, pk.data(), 32, SQLITE_TRANSIENT);
-            sqlite3_step(dd);
+            if (sqlite3_step(dd) == SQLITE_DONE) {
+                int ch = sqlite3_changes(db_);
+                if (ch > 0) sat_sub(dirty_count_, static_cast<uint64_t>(ch));
+            }
             sqlite3_finalize(dd);
         }
     }
+    txn.commit();
     return deleted;
 }
 
@@ -585,6 +720,9 @@ bool Store::put_transaction(const TxRecord& tx) {
     uint64_t byte_size = 64 + pids_str.size() + tx.error_json.size() + tx.logs_json.size() +
                          tx.raw_tx.size() + tx.decoded_ix_json.size() + 64;
 
+    ScopedTxn txn(db_);
+    bool existed = row_exists_blob(db_, "SELECT 1 FROM transactions WHERE signature=?1 LIMIT 1;", tx.signature.data(), 64);
+
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "INSERT OR REPLACE INTO transactions("
@@ -620,6 +758,10 @@ bool Store::put_transaction(const TxRecord& tx) {
             }
             sqlite3_finalize(istmt);
         }
+    }
+    if (ok) {
+        if (txn.active && !txn.commit()) return false;
+        if (!existed) tx_count_++;
     }
     return ok;
 }
@@ -729,6 +871,7 @@ bool Store::append_event(const VerifiedEvent& ev) {
     sqlite3_bind_int64(stmt, 7, static_cast<sqlite3_int64>(byte_size));
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
+    if (ok) slot_events_++;
     return ok;
 }
 
@@ -770,6 +913,7 @@ std::vector<VerifiedEvent> Store::events_from_slot(uint64_t from_slot, size_t li
 bool Store::mark_dirty(const Pubkey& pubkey, uint64_t slot, const Signature64& sig) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return false;
+    bool existed = row_exists_blob(db_, "SELECT 1 FROM dirty_accounts WHERE pubkey=?1 LIMIT 1;", pubkey.data(), 32);
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "INSERT INTO dirty_accounts(pubkey, dirty_slot, dirty_sig) VALUES(?1,?2,?3) "
@@ -780,6 +924,7 @@ bool Store::mark_dirty(const Pubkey& pubkey, uint64_t slot, const Signature64& s
     sqlite3_bind_blob(stmt, 3, sig.data(), 64, SQLITE_TRANSIENT);
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
+    if (ok && !existed) dirty_count_++;
     return ok;
 }
 
@@ -790,6 +935,10 @@ bool Store::clear_dirty(const Pubkey& pubkey) {
     if (sqlite3_prepare_v2(db_, "DELETE FROM dirty_accounts WHERE pubkey=?1;", -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_blob(stmt, 1, pubkey.data(), 32, SQLITE_TRANSIENT);
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    if (ok) {
+        int ch = sqlite3_changes(db_);
+        if (ch > 0) sat_sub(dirty_count_, static_cast<uint64_t>(ch));
+    }
     sqlite3_finalize(stmt);
     return ok;
 }
@@ -832,6 +981,11 @@ bool Store::set_meta(const std::string& key, const std::string& value) {
     sqlite3_bind_text(stmt, 2, value.c_str(), static_cast<int>(value.size()), SQLITE_TRANSIENT);
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
+    if (ok) {
+        if (key == "latest_slot") latest_slot_ = parse_u64_meta(value);
+        else if (key == "block_height") block_height_ = parse_u64_meta(value);
+        else if (key == "latest_blockhash") latest_blockhash_ = value;
+    }
     return ok;
 }
 
@@ -854,44 +1008,88 @@ uint64_t Store::current_disk_bytes() const {
 
 uint64_t Store::prune_oldest_batch(uint64_t batch_size) {
     uint64_t total = 0;
-    auto del = [&](const char* sql) {
+    ScopedTxn txn(db_);
+    auto del = [&](const char* sql, uint64_t* counter) {
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(batch_size));
             if (sqlite3_step(stmt) == SQLITE_DONE) {
-                total += static_cast<uint64_t>(sqlite3_changes(db_));
+                int ch = sqlite3_changes(db_);
+                if (ch > 0) {
+                    uint64_t u = static_cast<uint64_t>(ch);
+                    total += u;
+                    if (counter) sat_sub(*counter, u);
+                }
             }
             sqlite3_finalize(stmt);
         }
     };
-    del("DELETE FROM account_history WHERE rowid IN (SELECT rowid FROM account_history ORDER BY slot ASC LIMIT ?1);");
-    del("DELETE FROM slot_events WHERE id IN (SELECT id FROM slot_events ORDER BY slot ASC, id ASC LIMIT ?1);");
-    del("DELETE FROM tx_accounts WHERE rowid IN (SELECT rowid FROM tx_accounts ORDER BY slot ASC LIMIT ?1);");
-    del("DELETE FROM transactions WHERE rowid IN (SELECT rowid FROM transactions ORDER BY slot ASC LIMIT ?1);");
+    if (history_rows_ > 0) {
+        del("DELETE FROM account_history WHERE rowid IN (SELECT rowid FROM account_history ORDER BY slot ASC LIMIT ?1);", &history_rows_);
+    }
+    if (slot_events_ > 0) {
+        del("DELETE FROM slot_events WHERE id IN (SELECT id FROM slot_events ORDER BY slot ASC, id ASC LIMIT ?1);", &slot_events_);
+    }
+    del("DELETE FROM tx_accounts WHERE rowid IN (SELECT rowid FROM tx_accounts ORDER BY slot ASC LIMIT ?1);", nullptr);
+    if (tx_count_ > 0) {
+        del("DELETE FROM transactions WHERE rowid IN (SELECT rowid FROM transactions ORDER BY slot ASC LIMIT ?1);", &tx_count_);
+    }
     // Keep at least the newest cert so latest finalized epoch reference stays pinned.
     del("DELETE FROM certs WHERE slot IN (SELECT slot FROM certs ORDER BY slot ASC LIMIT ?1) "
-        "AND slot < (SELECT COALESCE(MAX(slot), 0) FROM certs);");
+        "AND slot < (SELECT COALESCE(MAX(slot), 0) FROM certs);", nullptr);
+    txn.commit();
     return total;
 }
 
 uint64_t Store::enforce_disk_budget() {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_ || cfg_.max_disk_bytes == 0) return 0;
+    if (current_disk_bytes() <= cfg_.max_disk_bytes) return 0;
 
     uint64_t pruned = 0;
-    // First checkpoint WAL so file_size reflects real DB + reclaimed WAL pages accurately.
+    // First checkpoint WAL once so file size reflects real DB pages (not transient WAL growth).
     sqlite3_wal_checkpoint_v2(db_, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
 
-    for (int iter = 0; iter < 64 && current_disk_bytes() > cfg_.max_disk_bytes; ++iter) {
-        uint64_t n = prune_oldest_batch(256);
-        if (n == 0) break;
-        pruned += n;
-        // Return freed pages to OS immediately so file size strictly drops.
-        exec_sql("PRAGMA incremental_vacuum(512);");
+    // Up to 8 rounds x 4 batched deletes (1024 rows/batch), vacuuming & checkpointing once per round.
+    for (int round = 0; round < 8 && current_disk_bytes() > cfg_.max_disk_bytes; ++round) {
+        uint64_t round_pruned = 0;
+        for (int b = 0; b < 4; ++b) {
+            uint64_t n = prune_oldest_batch(1024);
+            if (n == 0) break;
+            round_pruned += n;
+        }
+        pruned += round_pruned;
+        if (round_pruned == 0) {
+            // Even if no more rows can be deleted, try reclaiming any remaining freelist pages.
+            exec_sql("PRAGMA incremental_vacuum(8192);");
+            sqlite3_wal_checkpoint_v2(db_, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
+            break;
+        }
+        exec_sql("PRAGMA incremental_vacuum(8192);");
         sqlite3_wal_checkpoint_v2(db_, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
     }
     pruned_rows_total_ += pruned;
     return pruned;
+}
+
+uint64_t Store::latest_slot() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return latest_slot_;
+}
+
+uint64_t Store::block_height() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return block_height_;
+}
+
+uint64_t Store::tx_count() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return tx_count_;
+}
+
+std::string Store::latest_blockhash() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return latest_blockhash_;
 }
 
 StoreStats Store::stats() const {
@@ -900,42 +1098,14 @@ StoreStats Store::stats() const {
     s.disk_bytes_total = current_disk_bytes();
     s.max_disk_bytes = cfg_.max_disk_bytes;
     s.pruned_rows_total = pruned_rows_total_;
-    if (!db_) return s;
-
-    auto count_q = [&](const char* sql) -> uint64_t {
-        sqlite3_stmt* stmt = nullptr;
-        uint64_t v = 0;
-        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-            if (sqlite3_step(stmt) == SQLITE_ROW) v = static_cast<uint64_t>(sqlite3_column_int64(stmt, 0));
-            sqlite3_finalize(stmt);
-        }
-        return v;
-    };
-    s.live_accounts = count_q("SELECT COUNT(*) FROM accounts_live;");
-    s.tx_count = count_q("SELECT COUNT(*) FROM transactions;");
-    s.history_rows = count_q("SELECT COUNT(*) FROM account_history;");
-    s.slot_events = count_q("SELECT COUNT(*) FROM slot_events;");
-    s.dirty_count = count_q("SELECT COUNT(*) FROM dirty_accounts;");
-
-    auto get_m = [&](const char* k) -> std::string {
-        sqlite3_stmt* stmt = nullptr;
-        std::string v;
-        if (sqlite3_prepare_v2(db_, "SELECT value FROM meta WHERE key=?1;", -1, &stmt, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(stmt, 1, k, -1, SQLITE_STATIC);
-            if (sqlite3_step(stmt) == SQLITE_ROW) v = col_text(stmt, 0);
-            sqlite3_finalize(stmt);
-        }
-        return v;
-    };
-    auto ls = get_m("latest_slot");
-    if (!ls.empty()) {
-        try { s.latest_slot = std::stoull(ls); } catch (...) {}
-    }
-    auto bh = get_m("block_height");
-    if (!bh.empty()) {
-        try { s.block_height = std::stoull(bh); } catch (...) {}
-    }
-    s.latest_blockhash = get_m("latest_blockhash");
+    s.live_accounts = live_accounts_;
+    s.tx_count = tx_count_;
+    s.history_rows = history_rows_;
+    s.slot_events = slot_events_;
+    s.dirty_count = dirty_count_;
+    s.latest_slot = latest_slot_;
+    s.block_height = block_height_;
+    s.latest_blockhash = latest_blockhash_;
     return s;
 }
 

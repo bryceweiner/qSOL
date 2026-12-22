@@ -1540,6 +1540,161 @@ void test_gemma4_quant_and_agent_safety() {
     g_passed++;
 }
 
+void test_o1_store_stats_and_retention_cap() {
+    // 1. effective_max_disk_bytes() honors [[programs]] max_disk_gb and avoids 200 GB Memo bloat.
+    qsol::Config cfg;
+    cfg.max_disk_gb = 200.0;
+    cfg.programs.clear();
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 200ULL * (1ULL << 30));
+    cfg.programs.push_back({"MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", 15.0, "", {}, {}});
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 16ULL * (1ULL << 30));
+    cfg.programs.push_back({"Prog2", 5.0, "", {}, {}});
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 21ULL * (1ULL << 30));
+    cfg.programs[1].max_disk_gb = 0.0; // any uncapped program falls back to global
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 200ULL * (1ULL << 30));
+    cfg.max_disk_gb = 5.0;
+    cfg.programs[1].max_disk_gb = 15.0; // global tighter than sum
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 5ULL * (1ULL << 30));
+    cfg.max_disk_gb = 0.0;
+    CHECK(qsol::effective_max_disk_bytes(cfg) == 0ULL);
+    cfg.max_disk_gb = 200.0;
+    cfg.programs = {{"Tiny", 0.01, "", {}, {}}};
+    uint64_t tiny_expected = static_cast<uint64_t>(0.01 * 1024.0 * 1024.0 * 1024.0);
+    CHECK(qsol::effective_max_disk_bytes(cfg) == tiny_expected + (tiny_expected / 10));
+
+    // 2. Exact cached O(1) StoreStats across insert/update/replace/tombstone/stale-del/dirty/prune/reopen.
+    auto tmp = fs::temp_directory_path() / "qsol_test_o1_stats";
+    fs::remove_all(tmp);
+    qsol::Store store;
+    qsol::StoreConfig scfg;
+    scfg.path = tmp.string();
+    scfg.max_disk_bytes = 256 * 1024;
+    std::string err;
+    CHECK(store.open(scfg, &err));
+
+    auto wallet = *qsol::enc::b58_to_pubkey("29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2");
+    qsol::Pubkey mint{}, ata1{}, ata2{}, acct_a{};
+    mint[0] = 0x11; ata1[0] = 0x21; ata2[0] = 0x22; acct_a[0] = 0x31;
+
+    auto mk_tok = [&](const qsol::Pubkey& pk, uint64_t slot, uint64_t lamports) {
+        qsol::AccountRecord r;
+        r.pubkey = pk;
+        r.owner = qsol::Store::spl_token_2022_program_id();
+        r.lamports = lamports;
+        r.slot = slot;
+        r.data.assign(165, 0);
+        std::memcpy(r.data.data(), mint.data(), 32);
+        std::memcpy(r.data.data() + 32, wallet.data(), 32);
+        return r;
+    };
+
+    CHECK(store.upsert_account(mk_tok(ata1, 10, 1000), true));
+    CHECK(store.upsert_account(mk_tok(ata1, 10, 2000), true)); // overwrite live & history same (slot, pk)
+    CHECK(store.upsert_account(mk_tok(ata2, 11, 3000), true));
+    CHECK(store.upsert_account(mk_tok(acct_a, 12, 4000), false));
+    auto st = store.stats();
+    CHECK(st.live_accounts == 3 && st.history_rows == 2);
+
+    // Tombstone via lamports == 0 removes from live_accounts once.
+    CHECK(store.upsert_account(mk_tok(acct_a, 13, 0), true));
+    CHECK(store.upsert_account(mk_tok(acct_a, 13, 0), true)); // idempotent delete + overwrite history
+    st = store.stats();
+    CHECK(st.live_accounts == 2 && st.history_rows == 3);
+
+    // Dirty insert, conflict update, clear present & absent, stale delete clears dirty too.
+    qsol::Signature64 sig{};
+    sig[0] = 0xAA;
+    CHECK(store.mark_dirty(ata1, 10, sig));
+    CHECK(store.mark_dirty(ata1, 11, sig)); // conflict update must not double-count
+    CHECK(store.mark_dirty(ata2, 11, sig));
+    CHECK(store.stats().dirty_count == 2);
+    CHECK(store.clear_dirty(ata2));
+    CHECK(store.clear_dirty(ata2)); // no-op must not underflow
+    CHECK(store.stats().dirty_count == 1);
+    CHECK(store.delete_stale_token_accounts_by_mint(wallet, mint, {ata2}) == 1); // drops ata1 + dirty(ata1)
+    st = store.stats();
+    CHECK(st.live_accounts == 1 && st.dirty_count == 0);
+    CHECK(store.delete_account(ata2));
+    CHECK(store.delete_account(ata2)); // idempotent
+    CHECK(store.stats().live_accounts == 0);
+
+    // Meta parsing rejects negative/trailing garbage cleanly.
+    CHECK(store.set_meta("latest_slot", "-5"));
+    CHECK(store.set_meta("block_height", "123abc"));
+    CHECK(store.latest_slot() == 0 && store.block_height() == 0);
+    CHECK(store.set_meta("latest_slot", "900"));
+    CHECK(store.set_meta("block_height", "800"));
+    CHECK(store.set_meta("latest_blockhash", "HASH900"));
+    CHECK(store.latest_slot() == 900 && store.block_height() == 800 && store.latest_blockhash() == "HASH900");
+
+    // Put tx + duplicate replace + flood for pruning check.
+    std::vector<uint8_t> big(4096, 0xCD);
+    for (uint64_t i = 0; i < 120; ++i) {
+        qsol::TxRecord tx;
+        tx.signature[0] = static_cast<uint8_t>(i);
+        tx.slot = 1000 + i;
+        tx.succeeded = true;
+        tx.raw_tx = big;
+        CHECK(store.put_transaction(tx));
+        if (i == 0) CHECK(store.put_transaction(tx)); // duplicate replace must not double-count
+        qsol::VerifiedEvent ev;
+        ev.slot = 1000 + i;
+        ev.summary_json = "{}";
+        CHECK(store.append_event(ev));
+    }
+    st = store.stats();
+    CHECK(st.tx_count == 120 && st.slot_events == 120);
+
+    uint64_t pruned = store.enforce_disk_budget();
+    CHECK(pruned > 0);
+    auto after_prune = store.stats();
+    CHECK(after_prune.tx_count < 120 || after_prune.slot_events < 120);
+
+    // Reopen must match cached counts 1:1 against SQLite COUNT(*)!
+    store.close();
+    CHECK(store.open(scfg, &err));
+    auto reopened = store.stats();
+    CHECK(reopened.live_accounts == after_prune.live_accounts);
+    CHECK(reopened.tx_count == after_prune.tx_count);
+    CHECK(reopened.history_rows == after_prune.history_rows);
+    CHECK(reopened.slot_events == after_prune.slot_events);
+    CHECK(reopened.dirty_count == after_prune.dirty_count);
+    CHECK(reopened.latest_slot == 900 && reopened.block_height == 800 && reopened.latest_blockhash == "HASH900");
+
+    // 3. Online Runtime does NOT drift block_height upward on slot cert; strict_offline DOES.
+    qsol::consensus::EpochBlsRegistry bls;
+    {
+        qsol::RuntimeConfig rcfg_on;
+        rcfg_on.require_consensus_proofs = false;
+        rcfg_on.strict_offline = false;
+        qsol::Runtime rt_on(store, bls, rcfg_on);
+        CHECK(rt_on.init(&err));
+        qsol::SlotCertFrame f;
+        f.slot = 905;
+        f.cert.slot = 905;
+        CHECK(rt_on.ingest_slot_cert(f, &err));
+        CHECK(store.latest_slot() == 905);
+        CHECK(store.block_height() == 800); // online: stays authoritative from RPC sync
+    }
+    {
+        qsol::RuntimeConfig rcfg_off;
+        rcfg_off.require_consensus_proofs = false;
+        rcfg_off.strict_offline = true;
+        qsol::Runtime rt_off(store, bls, rcfg_off);
+        CHECK(rt_off.init(&err));
+        qsol::SlotCertFrame f;
+        f.slot = 906;
+        f.cert.slot = 906;
+        CHECK(rt_off.ingest_slot_cert(f, &err));
+        CHECK(store.latest_slot() == 906);
+        CHECK(store.block_height() == 801); // offline: estimates locally
+    }
+
+    store.close();
+    fs::remove_all(tmp);
+    g_passed++;
+}
+
 } // namespace
 
 int main() {
@@ -1552,6 +1707,7 @@ int main() {
     test_account_coherency_and_tombstoning();
     test_security_and_audit_regressions();
     test_gemma4_quant_and_agent_safety();
+    test_o1_store_stats_and_retention_cap();
     std::cout << "ALL " << g_passed << " qSOL test suites PASSED\n";
     return 0;
 }

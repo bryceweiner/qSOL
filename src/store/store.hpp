@@ -123,6 +123,12 @@ public:
     uint64_t enforce_disk_budget();
 
     uint64_t current_disk_bytes() const;
+    // O(1) cached accessors (zero full-table COUNT(*) scans after open()).
+    uint64_t latest_slot() const;
+    uint64_t block_height() const;
+    uint64_t tx_count() const;
+    uint64_t max_disk_bytes() const { return cfg_.max_disk_bytes; }
+    std::string latest_blockhash() const;
     StoreStats stats() const;
 
     // Extract SPL Token / Token-2022 owner (bytes 32..64 when len >= 165 and known token program).
@@ -135,6 +141,7 @@ public:
 private:
     bool init_schema(std::string* err_out);
     bool exec_sql(const char* sql, std::string* err_out = nullptr) const;
+    void load_cached_counters_locked();
     uint64_t prune_oldest_batch(uint64_t batch_size);
 
     StoreConfig cfg_;
@@ -144,6 +151,16 @@ private:
 
     std::deque<VerifiedEvent> hot_ring_;
     uint64_t pruned_rows_total_ = 0;
+
+    // Exact cached row counts & hot meta fields (maintained under mu_).
+    uint64_t live_accounts_ = 0;
+    uint64_t tx_count_ = 0;
+    uint64_t history_rows_ = 0;
+    uint64_t slot_events_ = 0;
+    uint64_t dirty_count_ = 0;
+    uint64_t latest_slot_ = 0;
+    uint64_t block_height_ = 0;
+    std::string latest_blockhash_;
 };
 
 } // namespace qsol

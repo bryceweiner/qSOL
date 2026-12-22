@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace qsol {
@@ -200,6 +202,31 @@ std::optional<std::string> resolve_llm_quant_model_path(const std::string& quant
     if (q == "q8" || q == "q8_0") return "./models/gemma-4-E4B-qsol-v18-Q8_0.gguf";
     if (q == "bf16") return "./models/gemma-4-E4B-qsol-v18-bf16.gguf";
     return std::nullopt;
+}
+
+uint64_t effective_max_disk_bytes(const Config& cfg) {
+    constexpr double kBytesPerGiB = 1024.0 * 1024.0 * 1024.0;
+    if (!std::isfinite(cfg.max_disk_gb) || cfg.max_disk_gb <= 0.0) return 0;
+    const double global_d = cfg.max_disk_gb * kBytesPerGiB;
+    const uint64_t global_bytes = (global_d >= static_cast<double>(std::numeric_limits<uint64_t>::max()))
+        ? std::numeric_limits<uint64_t>::max()
+        : static_cast<uint64_t>(global_d);
+    if (cfg.programs.empty()) return global_bytes;
+
+    double sum_d = 0.0;
+    for (const auto& p : cfg.programs) {
+        if (!std::isfinite(p.max_disk_gb) || p.max_disk_gb <= 0.0) return global_bytes;
+        sum_d += p.max_disk_gb * kBytesPerGiB;
+    }
+    if (!std::isfinite(sum_d) || sum_d >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
+        return global_bytes;
+    }
+    const uint64_t sum_bytes = static_cast<uint64_t>(sum_d);
+    const uint64_t headroom = std::min<uint64_t>(1ULL << 30, sum_bytes / 10);
+    const uint64_t prog_cap = (headroom > std::numeric_limits<uint64_t>::max() - sum_bytes)
+        ? std::numeric_limits<uint64_t>::max()
+        : (sum_bytes + headroom);
+    return std::min(global_bytes, prog_cap);
 }
 
 std::optional<Config> load_config_toml(const std::string& path, std::string* err_out) {

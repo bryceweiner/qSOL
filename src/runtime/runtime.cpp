@@ -118,6 +118,21 @@ bool Runtime::is_watched_pubkey(const Pubkey& pk) const {
     return false;
 }
 
+void Runtime::maybe_enforce_disk_budget() {
+    uint64_t max_bytes = store_.max_disk_bytes();
+    if (max_bytes == 0) return;
+    uint64_t ops = ingest_ops_since_budget_check_.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t prev_ms = last_disk_check_ms_.load(std::memory_order_relaxed);
+    if (ops < 256 && prev_ms > 0 && (now_ms - prev_ms) < 10000) return;
+    ingest_ops_since_budget_check_.store(0, std::memory_order_relaxed);
+    last_disk_check_ms_.store(now_ms, std::memory_order_relaxed);
+    if (store_.current_disk_bytes() > max_bytes) {
+        store_.enforce_disk_budget();
+    }
+}
+
 void Runtime::emit_event(const VerifiedEvent& ev) {
     store_.append_event(ev);
     std::vector<VerifiedEventCallback> cbs;
@@ -497,16 +512,20 @@ bool Runtime::ingest_transaction(const FinalizedTxBundle& bundle, std::string* r
         }
     }
 
-    auto st_now = store_.stats();
-    if (bundle.slot > st_now.latest_slot) {
+    const uint64_t prev_slot = store_.latest_slot();
+    if (bundle.slot > prev_slot) {
         store_.set_meta("latest_slot", std::to_string(bundle.slot));
-        if (st_now.block_height > 0) {
-            store_.set_meta("block_height", std::to_string(st_now.block_height + 1));
+        // Only estimate block_height locally when strictly offline; when online,
+        // the 2s upstream getEpochInfo sync writes the authoritative block_height
+        // so skipped Solana slots never push block_height ahead of mainnet.
+        if (cfg_.strict_offline) {
+            const uint64_t prev_bh = store_.block_height();
+            if (prev_bh > 0) {
+                store_.set_meta("block_height", std::to_string(prev_bh + 1));
+            }
         }
     }
-    if (st_now.max_disk_bytes > 0 && st_now.disk_bytes_total > st_now.max_disk_bytes) {
-        store_.enforce_disk_budget();
-    }
+    maybe_enforce_disk_budget();
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -547,16 +566,20 @@ bool Runtime::ingest_slot_cert(const SlotCertFrame& frame, std::string* reason_o
         }
     }
     store_.put_cert(frame.cert, {});
-    auto st_now = store_.stats();
-    if (frame.slot > st_now.latest_slot) {
+    const uint64_t prev_slot = store_.latest_slot();
+    if (frame.slot > prev_slot) {
         store_.set_meta("latest_slot", std::to_string(frame.slot));
-        if (st_now.block_height > 0) {
-            store_.set_meta("block_height", std::to_string(st_now.block_height + 1));
+        if (cfg_.strict_offline) {
+            const uint64_t prev_bh = store_.block_height();
+            if (prev_bh > 0) {
+                store_.set_meta("block_height", std::to_string(prev_bh + 1));
+            }
         }
     }
     if (!frame.last_blockhash.empty()) {
         store_.set_meta("latest_blockhash", frame.last_blockhash);
     }
+    maybe_enforce_disk_budget();
     auto missing = gap_detector_.observe(frame.slot);
     if (!missing.empty()) {
         std::lock_guard<std::mutex> lk(mu_);

@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
     scfg.path = cfg.storage_path;
     scfg.require_mountpoint = cfg.require_mountpoint;
     scfg.hot_ring_slots = cfg.hot_ring_slots;
-    scfg.max_disk_bytes = static_cast<uint64_t>(cfg.max_disk_gb * 1024.0 * 1024.0 * 1024.0);
+    scfg.max_disk_bytes = qsol::effective_max_disk_bytes(cfg);
     if (!store.open(scfg, &err)) {
         std::cerr << "Store error: " << err << "\n";
         return 1;
@@ -636,8 +636,8 @@ int main(int argc, char** argv) {
                     if (rid == 1) {
                         uint64_t abs_slot = r.value("absoluteSlot", 0ULL);
                         uint64_t bh = r.value("blockHeight", 0ULL);
-                        auto st = store.stats();
-                        if (bh > st.block_height) store.set_meta("block_height", std::to_string(bh));
+                        uint64_t cur_bh = store.block_height();
+                        if (bh > 0 && bh != cur_bh) store.set_meta("block_height", std::to_string(bh));
                         api.record_upstream_tip(abs_slot, bh);
                         saw_ok = true;
                     } else if (rid == 2) {

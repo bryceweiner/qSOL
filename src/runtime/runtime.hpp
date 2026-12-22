@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -105,6 +107,7 @@ private:
     bool is_watched_pubkey(const Pubkey& pk) const;
     bool is_watched_program(const Pubkey& pk) const;
     void emit_event(const VerifiedEvent& ev);
+    void maybe_enforce_disk_budget();
 
     Store& store_;
     consensus::EpochBlsRegistry& bls_registry_;
@@ -113,6 +116,8 @@ private:
     consensus::SlotGapDetector gap_detector_;
     std::optional<Hash20> last_fec_root_;
     std::optional<uint64_t> last_verified_slot_;
+    std::atomic<uint64_t> ingest_ops_since_budget_check_{0};
+    std::atomic<int64_t> last_disk_check_ms_{0};
 
     RpcRefreshFn rpc_refresh_fn_;
     EpochBlsRefreshFn epoch_bls_refresh_fn_;
